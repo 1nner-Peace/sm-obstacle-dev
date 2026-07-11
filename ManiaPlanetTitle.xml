@@ -1,16 +1,7 @@
 <maniaplanet_title version="4">
-	<id>obstacle@smokegun</id>
-	<name>obstacle@smokegun</name>
-	<desc>Obstacle is the parkour mode of ShootMania!
- - Learn the $imovement mechanics$i  of the game
- - Compete for the $ibest times$i  on leaderboards and during cups
- - $iBuild maps$i  to expand the lore and knowledge of shootmania!
-
-If you have any questions,
-Contacts:
-In game: ahmad3, miltant, smokegun
-Obstacle’s discord server: $lhttps://discord.gg/w2j64wXpjb$l
-Shootmania’s discord server: $lhttps://discord.gg/XG9aVHr4F2$l</desc>
+	<id>obstacledev@drownlies</id>
+	<name></name>
+	<desc></desc>
 	<url>ObstacleMP4</url>
 	<download_url></download_url>
 	<title_version>2.8</title_version>
