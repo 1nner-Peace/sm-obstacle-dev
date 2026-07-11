@@ -1,0 +1,98 @@
+<maniaplanet_title version="4">
+	<id>obstacle@smokegun</id>
+	<name>obstacle@smokegun</name>
+	<desc>Obstacle is the parkour mode of ShootMania!
+ - Learn the $imovement mechanics$i  of the game
+ - Compete for the $ibest times$i  on leaderboards and during cups
+ - $iBuild maps$i  to expand the lore and knowledge of shootmania!
+
+If you have any questions,
+Contacts:
+In game: ahmad3, miltant, smokegun
+Obstacle’s discord server: $lhttps://discord.gg/w2j64wXpjb$l
+Shootmania’s discord server: $lhttps://discord.gg/XG9aVHr4F2$l</desc>
+	<url>ObstacleMP4</url>
+	<download_url></download_url>
+	<title_version>2.8</title_version>
+	<allowed_client_title_version>2.6.1</allowed_client_title_version>
+	<maker>SMStormMaker@nadeo</maker>
+	<base>SMStorm</base>
+	<player_model>ArenaPlayer</player_model>
+	<scriptcloud_enabled>false</scriptcloud_enabled>
+	<limit_camera_fov>false</limit_camera_fov>
+	<use_hmd>false</use_hmd>
+	<unlock_features>0</unlock_features>
+	<packaging>
+		<image name="Media\Images\Logos\PackImage.webm"/>
+		<logos name="Media\Images\Logos\Logos.png"/>
+		<collection></collection>
+		<sortindex>1</sortindex>
+		<station_manialink url=""/>
+		<station_noquickenter>false</station_noquickenter>
+		<boxcase_manialink url=""/>
+	</packaging>
+	<menu>
+		<background_img name="Media\Images\Logos\Background.png"/>
+		<background_replay name=""/>
+		<header name="Media\Images\Logos\MenuHeader.png"/>
+		<music name="Media\Musics\Storm\Race\!Night\DAY_01_Track_03.ogg"/>
+		<manialink url="Media/Apps/ObstacleTitlePack.Script.txt"/>
+	</menu>
+	<menu_style name=""/>
+	<solo>
+		<mode name=""/>
+		<datapack name=""/>
+		<default_maprecord_type>2</default_maprecord_type>
+		<score_context>
+			<name></name>
+			<maprecord_type>2</maprecord_type>
+			<medals_enabled>true</medals_enabled>
+			<compute_medals_from_maprecord>false</compute_medals_from_maprecord>
+			<author_medals_enabled>true</author_medals_enabled>
+			<skillpoints_enabled>true</skillpoints_enabled>
+		</score_context>
+		<score_context>
+			<name>AscendingScore</name>
+			<maprecord_type>0</maprecord_type>
+			<medals_enabled>true</medals_enabled>
+			<compute_medals_from_maprecord>false</compute_medals_from_maprecord>
+			<author_medals_enabled>true</author_medals_enabled>
+			<skillpoints_enabled>true</skillpoints_enabled>
+		</score_context>
+		<score_context>
+			<name>DescendingScore</name>
+			<maprecord_type>1</maprecord_type>
+			<medals_enabled>true</medals_enabled>
+			<compute_medals_from_maprecord>false</compute_medals_from_maprecord>
+			<author_medals_enabled>true</author_medals_enabled>
+			<skillpoints_enabled>true</skillpoints_enabled>
+		</score_context>
+		<score_context>
+			<name>NumberOfRespawns</name>
+			<maprecord_type>3</maprecord_type>
+			<medals_enabled>true</medals_enabled>
+			<compute_medals_from_maprecord>false</compute_medals_from_maprecord>
+			<author_medals_enabled>true</author_medals_enabled>
+			<skillpoints_enabled>true</skillpoints_enabled>
+		</score_context>
+	</solo>
+	<network>
+		<mode name=""/>
+		<playlist name=""/>
+	</network>
+	<splitscreen>
+		<mode name=""/>
+		<playlist name=""/>
+	</splitscreen>
+	<editor>
+		<maptype name="MapTypes\ShootMania\ObstacleTitleArena.Script.txt"/>
+		<simple_editor_map name=""/>
+		<internalitems/>
+	</editor>
+	<music folder=""/>
+	<mod name="Skins\Storm\Mod\Snow_Storm.zip"/>
+	<hud3dfont name=""/>
+	<hud_default_module name=""/>
+	<files/>
+	<folders/>
+</maniaplanet_title>

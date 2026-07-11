@@ -1,0 +1,599 @@
+/************************************************
+ *   Obstacle Library
+ *   Author:     ahmad3
+ *
+ *   HTTP logic when the player finishes
+ ***********************************************/
+
+#Include "MathLib" as ML
+#Include "TextLib" as TL
+
+#Include "Libs/ahmad3/UI/CachedRequests.Script.txt" as CachReqs
+#Include "Libs/ahmad3/RequestManager.Script.txt" as ReqMgr
+#Include "Libs/ahmad3/UI/UpdateAuth.Script.txt" as UpdateAuth
+
+#Include "Libs/ahmad3/ErrMgr.Script.txt" as ErrMgr
+#Include "Libs/ahmad3/ErrorReport.Script.txt" as ErrReport
+
+#Include "Libs/ahmad3/EventAPI/InGame.Script.txt" as ObsEvents
+
+#Include "Libs/smokegun/Settings.Script.txt" as Settings
+#Include "Libs/smokegun/Player.Script.txt" as Player
+#Include "Libs/miltant/RunFlags.Script.txt" as RunFlags
+
+/*********************************************
+  CONSTANTS
+ *********************************************/
+
+#Const Version "2024-07-25"
+#Const ScriptName "PlayerFinished.Script.txt"
+
+#Const C_Ev_ReqFailedToSend "player:finish:err"
+#Const C_Ev_ApproveCache "player:finish:cached"
+#Const C_Ev_PlayerFinished "player:finish"
+#Const C_Ev_NeedAuth "player:finish:needauth"
+
+/*********************************************
+  TYPES
+ *********************************************/
+
+#Struct K_HasFinishedResponse {
+    Boolean has_improved;
+    Text login;
+    Integer old;
+    Integer new;
+    Integer current_rank;
+    Integer old_rank;
+}
+
+#Struct K_PlayerFinishedBody {
+    Integer time;
+    Integer respawn_count;
+    Text login;
+    Text map_uid;
+    Integer flags;
+    Integer[] cps;
+}
+
+#Struct K_Finish {
+    K_PlayerFinishedBody Body;
+    Text JsonBody;
+    Text Route;
+    Integer Tstp;
+}
+
+#Struct K_OptCachedReq {
+    CachReqs::K_CachedReq[] Content;
+}
+
+/*********************************************
+  GLOBALES
+ *********************************************/
+
+declare CachReqs::K_CachedReq[][Ident] G_FinishCachedReqs;
+
+declare Integer G_LastFinishId;
+declare K_Finish[Integer] G_IndexedFinishes;
+
+declare Integer[] G_CacheApproved;
+declare Integer[] G_HandledFinishErrs;
+
+declare Ident[] G_CheckedCachedReqs;
+
+/*********************************************
+  FUNCTIONS
+ *********************************************/
+
+////////////////////
+//// Private
+////////////////////
+
+K_OptCachedReq Private_OptCachedReq_Empty() {
+    return K_OptCachedReq {};
+}
+
+K_OptCachedReq Private_OptCachedReq_Of(CachReqs::K_CachedReq _CachedReq) {
+    return K_OptCachedReq {
+        Content = [_CachedReq]
+    };
+}
+
+Boolean Private_OptCachedReq_IsPresent(K_OptCachedReq _Opt) {
+    return _Opt.Content.count > 0;
+}
+
+CachReqs::K_CachedReq Private_OptCachedReq_Get(K_OptCachedReq _Opt) {
+    assert(Private_OptCachedReq_IsPresent(_Opt), "optional must be present");
+    return _Opt.Content[0];
+}
+
+// This prevents other dialogs (like the campaign's EndScreen) to show up on top
+// of the auth dialog when finishing a map.
+Void Private_LockFinishFor(CUIConfig _UI) {
+    declare netwrite Boolean Net_PendingFinish for _UI = False;
+    Net_PendingFinish = True;
+}
+
+Void Private_ReleaseFinishFor(CUIConfig _UI) {
+    declare netwrite Boolean Net_PendingFinish for _UI = True;
+    Net_PendingFinish = False;
+}
+
+Text Private_OrdinalSuffix(Integer _Rank) {
+    declare Text[Integer] Suffixes = [1 => "st", 2 => "nd", 3 => "rd"];
+    declare Suff = "th";
+    // Avoids 11, 12 and 13 to be taken into account
+    if (20 < _Rank % 100 || _Rank % 100 < 10) {
+        Suff = Suffixes.get(_Rank % 10, "th");
+    }
+    return TL::ToText(_Rank) ^ Suff;
+}
+
+Void Private_HandleFinishErr(CUIConfig _UI, Integer _StatusCode, Text _ReqResult, Integer _FinishId) {
+    declare CSmPlayer Player <=> GetPlayer(_UI);
+    declare ErrMgr::K_Error Err = ErrMgr::Handle(_StatusCode, _ReqResult);
+    if (Err.Err.type != ErrMgr::C_Err_Maintenance) {
+        declare K_Finish Finish = G_IndexedFinishes[_FinishId];
+        ErrReport::ReportPost(Finish.Route, Finish.JsonBody, Player.User.Login, _StatusCode, _ReqResult);
+
+        if (G_CacheApproved.exists(_FinishId)) {
+            G_IndexedFinishes.removekey(_FinishId);
+            G_CacheApproved.remove(_FinishId);
+        } else {
+            G_HandledFinishErrs.add(_FinishId);
+        }
+    }
+}
+
+K_OptCachedReq Private_RemoveCached(CUIConfig _UI, Integer _Tstp, Text _Body, Text _Route) {
+    if (!G_FinishCachedReqs.existskey(_UI.Id)) return Private_OptCachedReq_Empty();
+    declare Integer IdxToRemove = -1;
+
+    declare CachReqs::K_CachedReq CachedReq = CachReqs::K_CachedReq {
+        Route = _Route,
+        Tstp = _Tstp,
+        Body = _Body
+    };
+
+    foreach (Idx => Cached in G_FinishCachedReqs[_UI.Id]) {
+        if (Cached == CachedReq) {
+            IdxToRemove = Idx;
+            break;
+        }
+    }
+
+    if (IdxToRemove < 0) return Private_OptCachedReq_Empty(); 
+    G_FinishCachedReqs[_UI.Id].removekey(IdxToRemove);
+
+    return Private_OptCachedReq_Of(CachedReq);
+}
+
+Void Private_HandleFinish(CUIConfig _UI, Text _Response, Integer _FinishId) {
+    declare K_HasFinishedResponse Res;
+    Res.fromjson(_Response);
+
+    declare K_Finish Finish = G_IndexedFinishes[_FinishId];
+
+    declare K_OptCachedReq Cached = Private_RemoveCached(_UI, Finish.Tstp, Finish.JsonBody, Finish.Route);
+    if (Private_OptCachedReq_IsPresent(Cached)) {
+        CachReqs::RemoveCache(_UI, Private_OptCachedReq_Get(Cached));
+    }
+
+    declare CSmPlayer Player <=> GetPlayer(_UI);
+
+    Player::setHasWrongLbLine(Player, False, True);
+
+    declare Text NewTime = TL::TimeToText(Res.new, True);
+    declare Text OldTime = TL::TimeToText(Res.old, True);
+    declare Text DiffTime = TL::TimeToText(ML::Abs(Res.new - Res.old), True);
+    declare Text CurrentRank = Private_OrdinalSuffix(Res.current_rank);
+
+    if (Res.has_improved) {
+        declare netwrite Integer Net_RecordsUpdated for Teams[0] = -1;
+        Net_RecordsUpdated = Now;
+        if (Settings::GetBestNewRecordMsg() != "") {
+            UIManager.UIAll.SendChat(TL::Compose(
+                Settings::GetBestNewRecordMsg(),
+                Player.User.Name,
+                NewTime,
+                CurrentRank,
+                OldTime,
+                DiffTime
+            ));
+        }
+    } else if (Settings::GetWorseNewRecordMsg() != "") {
+        _UI.SendChat(TL::Compose(
+            Settings::GetWorseNewRecordMsg(),
+            Player.User.Name,
+            NewTime,
+            CurrentRank,
+            OldTime,
+            DiffTime
+        ));
+    }
+
+    declare netwrite Integer Net_NewGoal for Player = -1;
+    declare netwrite Integer Net_PF_Rank for Player = -1;
+    declare netwrite Integer Net_PF_OldRank for Player = -1;
+    declare netwrite Integer Net_PF_Time for Player = -1;
+    declare netwrite Integer Net_PF_OldTime for Player = -1;
+    declare netwrite Boolean Net_PF_HasImproved for Player = False;
+
+    Net_PF_Rank = Res.current_rank;
+    Net_PF_OldRank = Res.old_rank;
+    Net_PF_OldTime = Res.old;
+    Net_PF_Time = Res.new;
+    Net_PF_HasImproved = Res.has_improved;
+    Net_NewGoal = Now;
+
+    Private_ReleaseFinishFor(_UI);
+}
+
+Void Private_SignalWrongLbTime(CUIConfig _UI, K_Finish _Finish) {
+    declare CSmPlayer Player <=> GetPlayer(_UI);
+    if (Player::getTimeInLb(Player) > _Finish.Body.time || Player::getTimeInLb(Player) == -1) {
+        Player::setHasWrongLbLine(Player, True, True);
+    }
+}
+
+Void Private_HandleNeedAuth(CUIConfig _UI, Integer _FinishId) {
+    declare K_Finish Finish = G_IndexedFinishes[_FinishId];
+    Private_SignalWrongLbTime(_UI, Finish);
+}
+
+Void Private_HandleCacheApprove(CUIConfig _UI, Integer _FinishId) {
+    declare K_Finish Finish = G_IndexedFinishes[_FinishId];
+
+    Private_SignalWrongLbTime(_UI, Finish);
+    Private_RemoveCached(_UI, Finish.Tstp, Finish.JsonBody, Finish.Route);
+
+    if (G_HandledFinishErrs.exists(_FinishId)) {
+        G_IndexedFinishes.removekey(_FinishId);
+        G_HandledFinishErrs.remove(_FinishId);
+    } else {
+        G_CacheApproved.add(_FinishId);
+    }
+
+    Private_ReleaseFinishFor(_UI);
+}
+
+Void Private_CheckCachedReqs() {
+    foreach (Player in AllPlayers) {
+        if (G_CheckedCachedReqs.exists(Player.Id)) continue;
+        declare CUIConfig UI <=> UIManager.GetUI(Player);
+        if (UI == Null || !CachReqs::HasSavedCache(UI)) continue;
+
+        declare CachReqs::K_CachedReq[] CachedReqs = CachReqs::GetCacheOf(UI);
+
+        declare Integer MinTime = -1;
+        foreach (CachedReq in CachedReqs) {
+            declare K_PlayerFinishedBody Body = K_PlayerFinishedBody {};
+            if (!Body.fromjson(CachedReq.Body) || Body.map_uid != Map.Id ^ "") continue;
+            if (Body.time < MinTime || MinTime == -1) MinTime = Body.time;
+        }
+
+        if (MinTime != -1 && (Player::getTimeInLb(Player) > MinTime || Player::getTimeInLb(Player) == -1)) {
+            Player::setHasWrongLbLine(Player, True, True);
+        }
+
+        G_CheckedCachedReqs.add(Player.Id);
+    }
+}
+
+////////////////////
+//// Public
+////////////////////
+
+/**
+ * Returns the version of the script module.
+ */
+Text GetVersion() {
+    return Version;
+}
+
+/**
+ * Returns the name of the script module.
+ */
+Text GetScriptName() {
+    return ScriptName;
+}
+
+Void Unload() {
+    G_LastFinishId = 0;
+    G_IndexedFinishes = [];
+    G_CacheApproved = [];
+    G_HandledFinishErrs = [];
+    G_CheckedCachedReqs = [];
+}
+
+Void Load() {
+    Unload();
+}
+
+Void Yield() {
+    foreach (Event in UIManager.PendingEvents) {
+        if (Event.Type != CUIConfigEvent::EType::OnLayerCustomEvent) continue;
+
+        switch (Event.CustomEventType) {
+            /**
+             * A request failed to send.
+             * This is always sent along with the `C_Ev_ApproveCache` event.
+             */
+            case C_Ev_ReqFailedToSend: {
+                declare Integer StatusCode = TL::ToInteger(Event.CustomEventData[0]);
+                declare Text Result = Event.CustomEventData[1];
+                declare Integer FinishId = TL::ToInteger(Event.CustomEventData[2]);
+                Private_HandleFinishErr(Event.UI, StatusCode, Result, FinishId);
+            }
+
+            /**
+             * The result of the finish request.
+             */
+            case C_Ev_PlayerFinished: {
+                declare Text Response = Event.CustomEventData[0];
+                declare Integer FinishId = TL::ToInteger(Event.CustomEventData[1]);
+                Private_HandleFinish(Event.UI, Response, FinishId);
+            }
+
+            /**
+             * The finish request returned an Unauthorized error, we need the player to authenticate.
+             */
+            case C_Ev_NeedAuth: {
+                declare Integer FinishId = TL::ToInteger(Event.CustomEventData[0]);
+                Private_HandleNeedAuth(Event.UI, FinishId);
+            }
+
+            /**
+             * The finish request wasn't sent or failed to send, so we approve its cache saving.
+             */
+            case C_Ev_ApproveCache: {
+                declare Integer FinishId = TL::ToInteger(Event.CustomEventData[0]);
+                Private_HandleCacheApprove(Event.UI, FinishId);
+            }
+        }
+    }
+
+    Private_CheckCachedReqs();
+}
+
+Void NotifyPlayerFinished(CSmPlayer _Player) {
+    declare CUIConfig UI <=> UIManager.GetUI(_Player);
+
+    Private_LockFinishFor(UI);
+
+    declare Integer[] CpTimes = [];
+    declare Integer LastCpTime = 0;
+    foreach (Time in Player::getLastCPTimes(_Player)) {
+        CpTimes.add(Time - LastCpTime);
+        LastCpTime = Time;
+    }
+
+    declare K_PlayerFinishedBody Body = K_PlayerFinishedBody {
+        time = Player::getLastRun(_Player),
+        respawn_count = Player::getRespawnCount(_Player),
+        login = _Player.User.Login,
+        map_uid = Map.Id ^ "",
+        flags = RunFlags::GetFlagsSum(
+            Player::usedRSBug(_Player),
+            Player::usedAltGlitch(_Player),
+            Player::usedPvPWeapons(_Player),
+            Player::usedPvPCollisions(_Player),
+            Player::usedSpeedHack(_Player)
+        ),
+        cps = CpTimes
+    };
+
+    declare Text Route = ObsEvents::PrefixRoute("player/finished");
+    declare Text JsonBody = Body.tojson();
+    declare CachReqs::K_CachedReq Cached = CachReqs::SaveCacheFor(UI, JsonBody, Route);
+
+    G_LastFinishId += 1;
+    G_IndexedFinishes[G_LastFinishId] = K_Finish {
+        Body = Body,
+        JsonBody = JsonBody,
+        Route = Route,
+        Tstp = Cached.Tstp
+    };
+
+    if (!G_FinishCachedReqs.existskey(UI.Id)) {
+        G_FinishCachedReqs[UI.Id] = [];
+    }
+    G_FinishCachedReqs[UI.Id].add(Cached);
+
+    declare netwrite Integer Net_PF_Update for UI = -1;
+    declare netwrite Integer Net_PF_FinishId for UI = -1;
+    declare netwrite Text Net_PF_Route for UI = "";
+    declare netwrite Integer Net_PF_Tstp for UI = -1;
+    declare netwrite Text Net_PF_Body for UI = "";
+
+    Net_PF_FinishId = G_LastFinishId;
+    Net_PF_Route = Route;
+    Net_PF_Body = JsonBody;
+    Net_PF_Tstp = Cached.Tstp;
+    Net_PF_Update = Now;
+}
+
+Text GetLayer() {
+    return """
+<manialink version="3" name="Obstacle:PlayerFinished">
+    <script><![CDATA[
+
+#Struct K_FinishReq {
+    Integer Tstp;
+    Text Route;
+    Text Body;
+}
+
+{{{ReqMgr::ML_Preproc("ReqMgr")}}}
+
+{{{ReqMgr::ML_Content("ReqMgr")}}}
+{{{UpdateAuth::ML_Content("UserAuth")}}}
+
+declare Text G_PlayerFinishedRoute;
+
+/////////////// ML Update
+declare Integer G_Update;
+declare Integer G_AuthUpdated;
+declare Integer G_AuthIgnoredUpdate;
+
+declare K_FinishReq[Integer] G_AllFinishes;
+declare Integer[] G_WaitingForAuth;
+declare ReqMgr_K_PostReqId[Integer] G_PlayerFinishedReqs;
+
+declare Boolean G_AuthIgnored;
+
+Void ApproveCached(Integer _FinishId) {
+    SendCustomEvent({{{dump(C_Ev_ApproveCache)}}}, [_FinishId ^ ""]);
+}
+
+Void InitPlayerFinish(K_FinishReq _Req, Integer _FinishId) {
+    if (G_AuthIgnored) {
+        ApproveCached(_FinishId);
+        return;
+    }
+
+    G_AllFinishes[_FinishId] = _Req;
+
+    G_PlayerFinishedReqs[_FinishId] = ReqMgr_Make(ReqMgr_K_PostRequest {
+        Route = _Req.Route,
+        Body = _Req.Body,
+        Headers = ReqMgr_DefaultHeadersWith(ReqMgr_AuthHeaders())
+    });
+}
+
+Void LoopPlayerFinished() {
+    if (G_PlayerFinishedReqs.count == 0) return;
+
+    declare ReqMgr_K_PostReqId[Integer] UpdatedReqs = G_PlayerFinishedReqs;
+
+    foreach (Idx => ReqId in G_PlayerFinishedReqs) {
+        if (ReqMgr_IsWaiting(ReqId)) {
+            UpdatedReqs[Idx] = ReqMgr_MakePending(ReqId);
+            if (ReqMgr_IsWaiting(UpdatedReqs[Idx])) continue;
+        }
+
+        declare CHttpRequest Req <=> ReqMgr_GetReq(ReqId);
+        if (!Req.IsCompleted) continue;
+
+        switch (Req.StatusCode) {
+            case 200: {
+                declare K_FinishReq Finish = G_AllFinishes[Idx];
+                SendCustomEvent({{{dump(C_Ev_PlayerFinished)}}}, [Req.Result, Idx ^ ""]);
+                G_AllFinishes.removekey(Idx);
+            }
+            case 401: {
+                UserAuth_NotifyNeedUpdate(True);
+                SendCustomEvent({{{dump(C_Ev_NeedAuth)}}}, [Idx ^ ""]);
+                G_WaitingForAuth.add(Idx);
+            }
+            default: {
+                ApproveCached(Idx);
+                SendCustomEvent({{{dump(C_Ev_ReqFailedToSend)}}}, [Req.StatusCode ^ "", Req.Result, Idx ^ ""]);
+                G_AllFinishes.removekey(Idx);
+            }
+        }
+
+        UpdatedReqs.removekey(Idx);
+        Http.Destroy(Req);
+    }
+
+    G_PlayerFinishedReqs = UpdatedReqs;
+}
+
+Void SendWaitingForAuthReqs() {
+    foreach (Idx in G_WaitingForAuth) {
+        InitPlayerFinish(G_AllFinishes[Idx], Idx);
+    }
+    G_WaitingForAuth.clear();
+}
+
+Void ApproveCacheForWaitingAuthReqs() {
+    foreach (Idx in G_WaitingForAuth) {
+        ApproveCached(Idx);
+    }
+    G_WaitingForAuth.clear();
+}
+
+Void InitUpdate() {
+    declare netread Integer Net_PF_Update for UI = -1;
+    G_Update = Net_PF_Update;
+}
+
+Boolean Updated() {
+    declare netread Integer Net_PF_Update for UI = -1;
+    if (G_Update != Net_PF_Update) {
+        G_Update = Net_PF_Update;
+        return True;
+    }
+    return False;
+}
+
+Void InitAuthUpdated() {
+    declare netread Integer Net_AuthUpdated for UI = -1;
+    G_AuthUpdated = Net_AuthUpdated;
+}
+
+Boolean AuthUpdated() {
+    declare netread Integer Net_AuthUpdated for UI = -1;
+    if (G_AuthUpdated != Net_AuthUpdated) {
+        G_AuthUpdated = Net_AuthUpdated;
+        return True;
+    }
+    return False;
+}
+
+Void InitAuthIgnored() {
+    declare netread Integer Net_AuthIgnored for UI = -1;
+    G_AuthIgnoredUpdate = Net_AuthIgnored;
+}
+
+Boolean AuthIgnored() {
+    declare netread Integer Net_AuthIgnored for UI = -1;
+    if (G_AuthIgnoredUpdate != Net_AuthIgnored) {
+        G_AuthIgnoredUpdate = Net_AuthIgnored;
+        return True;
+    }
+    return False;
+}
+
+main() {
+    InitUpdate();
+    InitAuthUpdated();
+    InitAuthIgnored();
+
+    declare netread Integer Net_PF_FinishId for UI = -1;
+    declare netread Text Net_PF_Route for UI = "";
+    declare netread Text Net_PF_Body for UI = "";
+    declare netread Integer Net_PF_Tstp for UI = -1;
+
+    while (True) {
+        yield;
+
+        if (Updated()) {
+            InitPlayerFinish(
+                K_FinishReq {
+                    Tstp = Net_PF_Tstp,
+                    Route = Net_PF_Route,
+                    Body = Net_PF_Body
+                },
+                Net_PF_FinishId
+            );
+        }
+
+        if (AuthUpdated()) {
+            SendWaitingForAuthReqs();
+        }
+
+        if (G_WaitingForAuth.count > 0 && AuthIgnored()) {
+            G_AuthIgnored = True;
+            ApproveCacheForWaitingAuthReqs();
+        }
+
+        LoopPlayerFinished();
+    }
+}
+
+    ]]></script>
+</manialink>
+    """;
+}

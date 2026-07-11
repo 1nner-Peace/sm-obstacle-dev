@@ -1,0 +1,39 @@
+#Include "Libs/ahmad3/EventAPI/Impl.Script.txt" as Impl
+#Include "Libs/ahmad3/EventAPI/Types.Script.txt" as Types
+
+Boolean EventHasContent(Text _EventHandle) {
+    return Impl::EventHasContent(_EventHandle);
+}
+
+Types::K_Event GetEvent(Text _EventHandle) {
+    return Impl::GetEvent(_EventHandle);
+}
+
+Boolean LoadEdition(Text _EventHandle, Integer _EventEdition, Boolean _Lazy) {
+    return Impl::LoadEdition(_EventHandle, _EventEdition, _Lazy);
+}
+
+Boolean LoadEdition(Text _EventHandle, Integer _EventEdition) {
+    return Impl::LoadEdition(_EventHandle, _EventEdition);
+}
+
+Void Load(Boolean _IncludeExpired) {
+    Impl::Init(_IncludeExpired);
+    Impl::SetLocalUser(LocalUser);
+}
+
+Types::K_Event[Text] GetEvents() {
+    return Impl::GetEvents();
+}
+
+Boolean HasAnyEventLoading() {
+    return Impl::HasAnyEventLoading();
+}
+
+Boolean HasAnyUpdate() {
+    return False;
+}
+
+Void Loop() {
+    Impl::Loop();
+}

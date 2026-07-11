@@ -1,0 +1,18 @@
+.vscode/
+Media/Manialinks/Keyboard
+__pycache__
+node_modules/
+
+# Assets
+Maps/
+Items/
+Blocks/
+Packs/
+Replays/
+Materials/
+
+Snow_Storm.zip
+
+Frozen\ Storm.zip
+
+/*.h

@@ -1,0 +1,71 @@
+#Const Version "2023-06-27"
+#Const ScriptName "Constants.Script.txt"
+
+// Respawn
+#Const C_RespawnBehavior_Normal 0
+#Const C_RespawnBehavior_FullRestart 1
+#Const C_RespawnBehavior_FullLocked 2
+#Const C_RespawnBehavior_AllowRSBug 3
+
+// Items
+#Const C_ItemOffzone "Obstacle\\OffzoneShield.Item.gbx"
+#Const C_ItemAmmo "Obstacle\\Ammo.Item.gbx"
+#Const C_InvisibleSkin "Skins\\Models\\ArenaPlayer\\Invisible.zip"
+#Const C_ObstacleModel "Items\\Speed.Item.Gbx"
+
+#Const C_Offzone01 "Offzone\\Visible\\Offzone#01.Item.gbx"
+#Const C_Offzone10 "Offzone\\Visible\\Offzone#10.Item.gbx"
+#Const C_Offzone20 "Offzone\\Visible\\Offzone#20.Item.gbx"
+
+#Const C_CustomItems [
+    "Space\\Asteroide\\Asteroide#31_Pivot50.Item.gbx",
+    "Space\\Asteroide\\Asteroide#32_Pivot50.Item.gbx",
+    "Space\\Asteroide\\Asteroide#33_Pivot50.Item.gbx",
+    "Space\\Asteroide\\Asteroide#11_Pivot12.Item.gbx",
+    "Space\\Asteroide\\Asteroide#12_Pivot12.Item.gbx",
+    "Space\\Asteroide\\Asteroide#13_Pivot12.Item.gbx",
+    "Space\\Asteroide\\Asteroide#01_Pivot3.Item.gbx",
+    "Space\\Asteroide\\Asteroide#02_Pivot3.Item.gbx",
+    "Space\\Asteroide\\Asteroide#03_Pivot3.Item.gbx"
+]
+
+#Const C_MP_App_Id			"de1ce3ba8e"
+#Const C_MP_Link				"https://prod.live.maniaplanet.com/login/oauth2/authorize?response_type=code&"
+//#Const C_MP_Redirect		"http://192.168.1.2/give_token"
+//
+#Const C_MP_Redirect		"https://obstacle.titlepack.io/give_token"
+
+//#Const C_WebsiteUrl "http://192.168.1.2"
+//
+#Const C_WebsiteUrl "https://obstacle.titlepack.io"
+//#Const C_HostUrl "http://192.168.1.2/api/"
+//
+#Const C_HostUrl "https://obstacle.titlepack.io/api/"
+
+#Const C_Request_ReplaceOrCreateMap 0
+#Const C_Request_ReplaceOrCreatePlayer 1
+#Const C_Request_PlayerFinished 2
+#Const C_Request_CampaignMaps 3
+#Const C_Request_PlayerTimes 4
+#Const C_Request_Event 5
+#Const C_Request_EventHandle 6
+#Const C_Request_EventHandleEdition 7
+
+#Const C_Version_EventsCache        "0.1.1"
+#Const C_Version_ReqCache           "0.1.0"
+
+#Const C_UnauthorizedStatusCode 401
+
+// Weapons
+#Const C_Weapon_Laser 0
+#Const C_Weapon_Rocket 1
+#Const C_Weapon_Nucleus 2
+#Const C_Weapon_Arrow 3
+#Const C_Weapon_Missile 4
+
+// Modes
+#Const C_Mode_Obstacle 0
+#Const C_Mode_Sprint 1
+
+#Const C_Score_Normal 0
+#Const C_Score_Survival 1
