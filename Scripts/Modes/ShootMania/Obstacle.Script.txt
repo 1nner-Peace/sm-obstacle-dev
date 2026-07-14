@@ -105,6 +105,10 @@ declare Ident   G_InvisibleSkinId;
 declare Ident   G_ObstacleModelId;
 declare Boolean G_ForceInvisibleSkin;
 declare Ident   G_WayPointSpawn;
+declare Ident   G_TrampolineActionId;
+declare Integer G_TrampolineHeartbeats;
+declare Integer G_TrampolinePvPWindowEnd;
+declare Boolean G_TrampolinePvPRestore;
 declare Boolean[Ident] G_PendingRS;
 
 declare Boolean G_LastUsePvPWeapons;
@@ -227,6 +231,14 @@ UpdateSettings();
 SM::SetupDefaultVisibility();
 
 Obstacle::LoadActions();
+
+// TEMP(trampoline step 1): load the trampoline action (Actions/Trampoline.Action.Gbx at the package root)
+G_TrampolineHeartbeats = 0;
+G_TrampolinePvPWindowEnd = 0;
+G_TrampolinePvPRestore = False;
+ActionList_Begin();
+G_TrampolineActionId = ActionList_Add("Trampoline.Action.Gbx");
+ActionList_End();
 ***
 
 ***Match_InitMap***
@@ -329,6 +341,7 @@ Items::Place();
 foreach (Player in AllPlayers) {
     Player::setInitialized(Player, False);
     Obstacle::NewPlayer(Player);
+    LoadTrampolineAction(Player);
 }
 
 ---Ladder_OpenMatch_All---
@@ -435,6 +448,13 @@ Layers::Create("RespawnBehavior", RespawnBehavior::GetLayer(False));
 //Replay_SaveInterface();
 Dynamics::Compute();
 
+// TEMP(trampoline step 1): close the PvP window opened for a trampoline launch
+if (G_TrampolinePvPWindowEnd > 0 && Now > G_TrampolinePvPWindowEnd) {
+    G_TrampolinePvPWindowEnd = 0;
+    UsePvPWeapons = G_TrampolinePvPRestore;
+    G_LastUsePvPWeapons = UsePvPWeapons;
+}
+
 // If a new event edition was loaded, notify the UI
 if (ObsEvents::Loop()) {
     EventsUI::UpdateActiveEvents();
@@ -481,7 +501,7 @@ foreach (Event in PendingEvents) {
     switch (Event.Type) {
 				case CSmModeEvent::EType::OnShoot: {
 					//Dynamics::Info();
-					
+
 				}
         case CSmModeEvent::EType::OnArmorEmpty: {
             // Discard the defaut behaviour (e.g Player is eliminated)
@@ -517,6 +537,39 @@ foreach (Event in PendingEvents) {
 
         case CSmModeEvent::EType::OnActionCustomEvent : {
             // :'(
+
+            // TEMP(trampoline step 1): events from the trampoline action (heartbeat or fire echo)
+            if (Event.Param1 == "trampoline") {
+                declare Payload = "?";
+                if (Event.Param2.count > 0) Payload = Event.Param2[0];
+                if (Payload == "hb") {
+                    G_TrampolineHeartbeats += 1;
+                } else {
+                    log("[Trampoline] action fired, echoed variant "^Payload);
+                    Message::SendBigMessage("Trampoline: action FIRED, echo variant "^Payload, 3000, 3);
+                    switchtype (Event.ShooterEntity) {
+                        case CSmPlayer: {
+                            declare Shooter = (Event.ShooterEntity as CSmPlayer);
+                            declare EchoedVariant = TL::ToInteger(Payload);
+                            if (EchoedVariant >= Constants::C_TrampolineVariantBase
+                                && EchoedVariant <= Constants::C_TrampolineVariantBase + 9979) {
+                                // Normal launch: disarm so the action can fire again next touch
+                                ActionSetVariant(Shooter, CSmMode::EActionSlot::Slot_D, 0);
+                            } else {
+                                // Garbage echo (0x27100000): the engine re-initialized the action
+                                // (respawn, checkpoint weapon set, ...) and corrupted the slot
+                                // variant; writes no longer reach the instance. Replace it with a
+                                // fresh one — the corrupt instance fires exactly once, so this
+                                // self-heals every corruption trigger, known or not.
+                                LoadTrampolineAction(Shooter);
+                                // TEMP(trampoline respawn-fix): reload diagnostic, remove at cleanup
+                                Message::SendBigMessage("Trampoline: corrupt echo -> action reloaded", 3000, 3);
+                            }
+                        }
+                        default: { DoNothing(); }
+                    }
+                }
+            }
         }
 
         case CSmModeEvent::EType::OnPlayerTouchesObject: {
@@ -533,7 +586,91 @@ foreach (Event in PendingEvents) {
 								Events::Invalid(Event);
 								continue;
 						}
-					
+
+						// Trampoline item: arm the trampoline action to launch the toucher
+						if (Event.Object != Null && Event.Player != Null) {
+							declare Text ItemName for Event.Object = "";
+							if (ItemName == Constants::C_ItemTrampoline) {
+								// stale-touch guard (mirrors Items::PickupItems): skip touches processed after a respawn
+								if (ML::Distance(Event.Object.AnchorLandmark.Position, Event.Player.Position) <= 2.) {
+									// Launch gates, set per anchor by the mapper (copied onto the object, clamped, in Items::Place)
+									declare Boolean TrampolineWaitGround for Event.Object = Constants::C_TrampolineDefaultWaitGround;
+									declare Integer TrampolineDelay for Event.Object = Constants::C_TrampolineDefaultDelay;
+
+									// Delay timer: touch events repeat while the player overlaps the pad, so a gap
+									// in events means they left the pad and the timer restarts on the next touch.
+									// On wait-ground pads the delay counts from landing instead: airborne touches
+									// park the timer (-1) and it starts on the first grounded touch.
+									declare Integer[Ident] TrampolineTouchStart for Event.Player = [];
+									declare Integer[Ident] TrampolineTouchLast for Event.Player = [];
+									declare TimerRunning = !TrampolineWaitGround || Event.Player.IsTouchingGround;
+									if (!TimerRunning) {
+										TrampolineTouchStart[Event.Object.Id] = -1;
+									} else if (!TrampolineTouchStart.existskey(Event.Object.Id) || TrampolineTouchStart[Event.Object.Id] < 0 || Now > TrampolineTouchLast[Event.Object.Id] + Constants::C_TrampolineTouchResetGap) {
+										TrampolineTouchStart[Event.Object.Id] = Now;
+									}
+									TrampolineTouchLast[Event.Object.Id] = Now;
+
+									// Gate closed while airborne on a wait-ground pad, and until the delay has
+									// passed since the timer started (pad contact / landing respectively)
+									declare LaunchGatesOpen = TimerRunning;
+									if (TimerRunning && Now < TrampolineTouchStart[Event.Object.Id] + TrampolineDelay) {
+										LaunchGatesOpen = False;
+									}
+
+									// per-object cooldown so standing on the pad doesn't refire every tick
+									declare Integer[Ident] TrampolineCooldowns for Event.Player = [];
+									if (LaunchGatesOpen && (!TrampolineCooldowns.existskey(Event.Object.Id) || Now > TrampolineCooldowns[Event.Object.Id])) {
+										TrampolineCooldowns[Event.Object.Id] = Now + 500;
+
+										// Launch parameters from the anchor metadata (copied onto the
+										// object, clamped, in Items::Place)
+										declare Integer TrampolineUp for Event.Object = Constants::C_TrampolineDefaultUp;
+										declare Integer TrampolineDown for Event.Object = Constants::C_TrampolineDefaultDown;
+										declare Integer TrampolineCompass for Event.Object = Constants::C_TrampolineDefaultCompass;
+										declare Integer TrampolineHoriz for Event.Object = Constants::C_TrampolineDefaultHoriz;
+
+										// Policy: optionally suppress the down blast when an up blast fires too
+										declare LaunchDown = TrampolineDown;
+										if (!Constants::C_TrampolineAllowBothVertical && TrampolineUp > 0) {
+											LaunchDown = 0;
+										}
+
+										if (TrampolineUp > 0 || LaunchDown > 0 || TrampolineHoriz > 0) {
+											// Open a short PvP window so the blast can push the player.
+											// G_LastUsePvPWeapons is set too, so the "used PvP weapons" run-stamp
+											// stays suppressed (a mode-sanctioned launch is not player PvP).
+											if (G_TrampolinePvPWindowEnd <= 0) {
+												G_TrampolinePvPRestore = UsePvPWeapons;
+											}
+											G_TrampolinePvPWindowEnd = Now + 300;
+											UsePvPWeapons = True;
+											G_LastUsePvPWeapons = True;
+
+											// Compass calibration: editor space (N..NW clockwise) -> action space
+											declare Steps = TrampolineCompass;
+											if (Constants::C_TrampolineCompassMirror) {
+												Steps = (8 - TrampolineCompass) % 8;
+											}
+											declare ActionCompass = (Steps + Constants::C_TrampolineCompassOffset) % 8;
+
+											// Encoding v2 (must match the action): base + up*1000 + down*100 + compass*10 + horiz
+											declare TrampolineVariant = Constants::C_TrampolineVariantBase
+												+ TrampolineUp * 1000 + LaunchDown * 100 + ActionCompass * 10 + TrampolineHoriz;
+											ActionSetVariant(Event.Player, CSmMode::EActionSlot::Slot_D, TrampolineVariant);
+											// TEMP(trampoline step 4): on-screen diagnostic, remove at cleanup
+											// (dir is ACTION-space, i.e. after the calibration remap)
+											Message::SendBigMessage("Trampoline: touched, variant "^TrampolineVariant^" (up="^TrampolineUp
+												^" down="^LaunchDown^" dir="^ActionCompass^" horiz="^TrampolineHoriz
+												^") | heartbeats="^G_TrampolineHeartbeats, 3000, 3);
+										}
+									}
+								}
+								Events::Valid(Event);
+								continue;
+							}
+						}
+
            if (Event.Object != Null && Event.Player != Null && Items::PickupItems(Event)) {
 								
                 Events::Valid(Event);
@@ -641,6 +778,7 @@ foreach (Player in AllPlayers) {
         case CSmPlayer::ESpawnStatus::NotSpawned: {
             if (!Player::isInitialized(Player)) {
                 Obstacle::NewPlayer(Player);
+                LoadTrampolineAction(Player);
             } else if (!Player::hasTabsInitialized(Player)) {
                 declare CUIConfig UI <=> UIManager.GetUI(Player);
                 Tabs::UseTabs(UI, "ScoresTable");
@@ -680,6 +818,25 @@ foreach (Player in Players) {
         }
 
         case CSmPlayer::ESpawnStatus::Spawned: {
+
+            // Respawning corrupts the loaded action: the slot still reports one
+            // (Action_GetState != Null) but its Variant reads garbage (the last
+            // value shifted left 16 bits) and ActionSetVariant no longer reaches
+            // it. Reload a fresh instance on every spawn — StartTime changes per
+            // spawn, so this catches all spawn paths (RS, portals, waypoint jumps).
+            declare Integer TrampolineSpawnStart for Player = -1;
+            if (Player.StartTime != TrampolineSpawnStart) {
+                TrampolineSpawnStart = Player.StartTime;
+                LoadTrampolineAction(Player);
+                // TEMP(trampoline respawn-fix): reload diagnostic, remove at cleanup
+                Message::SendBigMessage("Trampoline: action reloaded (spawn "^Player.StartTime^")", 2000, 3);
+            }
+
+            // TEMP(trampoline step 2): fast weapon reload for testing — enforced every tick
+            // because the spawn routine (SM::SetWeapon) resets AmmoGain on each respawn
+            if (Player.AmmoGain != 5.) {
+                Player.AmmoGain = 5.;
+            }
 
             if (UsePvPWeapons != G_LastUsePvPWeapons) {
                 if (UsePvPWeapons)
@@ -801,6 +958,16 @@ DestroyUI();
 // ---------------------------------- //
 // ---------------------------------- //
 Void DoNothing(){}
+
+// TEMP(trampoline step 1): load without ActionBind — the action must tick unbound and
+// fire only from the variant set by the mode (Slot_D is free: ObstacleLib loads no actions by default)
+Void LoadTrampolineAction(CSmPlayer _Player) {
+    if (G_TrampolineActionId == NullId) return;
+    ActionLoad(_Player, CSmMode::EActionSlot::Slot_D, G_TrampolineActionId);
+    // Clear the slot variant so the fresh instance can't fire on a stale or
+    // garbage value (armed-at-death leftovers, post-respawn corruption)
+    ActionSetVariant(_Player, CSmMode::EActionSlot::Slot_D, 0);
+}
 
 Void CreateUI(Boolean _Replace) {
     CustomUI::Load();

@@ -10,6 +10,7 @@
 // Items
 #Const C_ItemOffzone "Obstacle\\OffzoneShield.Item.gbx"
 #Const C_ItemAmmo "Obstacle\\Ammo.Item.gbx"
+#Const C_ItemTrampoline "Obstacle\\Trampoline.Item.gbx"
 #Const C_InvisibleSkin "Skins\\Models\\ArenaPlayer\\Invisible.zip"
 #Const C_ObstacleModel "Items\\Speed.Item.Gbx"
 
@@ -69,3 +70,18 @@
 
 #Const C_Score_Normal 0
 #Const C_Score_Survival 1
+
+// Trampoline (encoding v2: variant = base + up*1000 + down*100 + compass*10 + horiz;
+// must match C_VariantBase in Actions/Trampoline.Script.txt)
+#Const C_TrampolineVariantBase 10000
+#Const C_TrampolineDefaultUp 5
+#Const C_TrampolineDefaultDown 0
+#Const C_TrampolineDefaultCompass 0
+#Const C_TrampolineDefaultHoriz 0
+#Const C_TrampolineDefaultWaitGround False	// True: hold the launch until the player also touches the ground
+#Const C_TrampolineDefaultDelay 0			// ms of continuous pad contact required before the launch
+#Const C_TrampolineDelayMax 10000			// clamp ceiling for Meta_TrampolineDelay (ms)
+#Const C_TrampolineTouchResetGap 400		// ms without touch events after which the delay timer resets
+#Const C_TrampolineAllowBothVertical True	// False: up > 0 suppresses the down blast
+#Const C_TrampolineCompassOffset 0			// calibration: action compass index that the editor's "N" maps to
+#Const C_TrampolineCompassMirror True		// calibration: flip the rotation sense (E/W swapped in-game)
