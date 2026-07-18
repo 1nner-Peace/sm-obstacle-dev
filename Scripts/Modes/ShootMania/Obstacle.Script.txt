@@ -106,9 +106,9 @@ declare Ident   G_ObstacleModelId;
 declare Boolean G_ForceInvisibleSkin;
 declare Ident   G_WayPointSpawn;
 declare Ident   G_TrampolineActionId;
-declare Integer G_TrampolineHeartbeats;
 declare Integer G_TrampolinePvPWindowEnd;
 declare Boolean G_TrampolinePvPRestore;
+declare Integer G_TrampolinePvPInFlight;	// launches armed but not yet confirmed fired; the window only collapses when this hits 0
 declare Boolean[Ident] G_PendingRS;
 
 declare Boolean G_LastUsePvPWeapons;
@@ -232,10 +232,10 @@ SM::SetupDefaultVisibility();
 
 Obstacle::LoadActions();
 
-// TEMP(trampoline step 1): load the trampoline action (Actions/Trampoline.Action.Gbx at the package root)
-G_TrampolineHeartbeats = 0;
+// Trampoline: reset runtime state, then load the action (Actions/Trampoline.Action.Gbx, package root)
 G_TrampolinePvPWindowEnd = 0;
 G_TrampolinePvPRestore = False;
+G_TrampolinePvPInFlight = 0;
 ActionList_Begin();
 G_TrampolineActionId = ActionList_Add("Trampoline.Action.Gbx");
 ActionList_End();
@@ -448,9 +448,10 @@ Layers::Create("RespawnBehavior", RespawnBehavior::GetLayer(False));
 //Replay_SaveInterface();
 Dynamics::Compute();
 
-// TEMP(trampoline step 1): close the PvP window opened for a trampoline launch
+// Close the PvP window opened for a trampoline launch (opened on touch, collapsed on the fire echo)
 if (G_TrampolinePvPWindowEnd > 0 && Now > G_TrampolinePvPWindowEnd) {
     G_TrampolinePvPWindowEnd = 0;
+    G_TrampolinePvPInFlight = 0;	// window closed -> nothing can still be waiting on it (self-heals a lost-echo leak)
     UsePvPWeapons = G_TrampolinePvPRestore;
     G_LastUsePvPWeapons = UsePvPWeapons;
 }
@@ -538,15 +539,12 @@ foreach (Event in PendingEvents) {
         case CSmModeEvent::EType::OnActionCustomEvent : {
             // :'(
 
-            // TEMP(trampoline step 1): events from the trampoline action (heartbeat or fire echo)
+            // Events from the trampoline action. The frozen Gbx still emits a periodic "hb"
+            // liveness ping (harmless); only the fire echo — the variant it launched with — matters.
             if (Event.Param1 == "trampoline") {
                 declare Payload = "?";
                 if (Event.Param2.count > 0) Payload = Event.Param2[0];
-                if (Payload == "hb") {
-                    G_TrampolineHeartbeats += 1;
-                } else {
-                    log("[Trampoline] action fired, echoed variant "^Payload);
-                    Message::SendBigMessage("Trampoline: action FIRED, echo variant "^Payload, 3000, 3);
+                if (Payload != "hb") {
                     switchtype (Event.ShooterEntity) {
                         case CSmPlayer: {
                             declare Shooter = (Event.ShooterEntity as CSmPlayer);
@@ -562,8 +560,19 @@ foreach (Event in PendingEvents) {
                                 // fresh one — the corrupt instance fires exactly once, so this
                                 // self-heals every corruption trigger, known or not.
                                 LoadTrampolineAction(Shooter);
-                                // TEMP(trampoline respawn-fix): reload diagnostic, remove at cleanup
-                                Message::SendBigMessage("Trampoline: corrupt echo -> action reloaded", 3000, 3);
+                            }
+                            // This armed launch has resolved (fired, or corrupt and replaced): retire it
+                            // from the in-flight count. Once nothing else is still waiting to fire, collapse
+                            // the global PvP window to a short post-fire tail (bullets explode immediately,
+                            // so the knockback is landing now) instead of holding it open for the safety cap.
+                            if (G_TrampolinePvPInFlight > 0) {
+                                G_TrampolinePvPInFlight -= 1;
+                            }
+                            if (G_TrampolinePvPInFlight <= 0 && G_TrampolinePvPWindowEnd > 0) {
+                                declare ShortEnd = Now + Constants::C_TrampolinePvPPostFireMs;
+                                if (ShortEnd < G_TrampolinePvPWindowEnd) {
+                                    G_TrampolinePvPWindowEnd = ShortEnd;
+                                }
                             }
                         }
                         default: { DoNothing(); }
@@ -591,8 +600,10 @@ foreach (Event in PendingEvents) {
 						if (Event.Object != Null && Event.Player != Null) {
 							declare Text ItemName for Event.Object = "";
 							if (ItemName == Constants::C_ItemTrampoline) {
-								// stale-touch guard (mirrors Items::PickupItems): skip touches processed after a respawn
-								if (ML::Distance(Event.Object.AnchorLandmark.Position, Event.Player.Position) <= 2.) {
+								// Arming guard: the OnPlayerTouchesObject event fires across the whole TriggerShape,
+									// but arming must reach every point in it (a 6x6 pad corner is ~4.24m from the anchor).
+									// Kept below a respawn distance so it still drops stale touches queued across a respawn.
+								if (ML::Distance(Event.Object.AnchorLandmark.Position, Event.Player.Position) <= Constants::C_TrampolineTouchMaxDist) {
 									// Launch gates, set per anchor by the mapper (copied onto the object, clamped, in Items::Place)
 									declare Boolean TrampolineWaitGround for Event.Object = Constants::C_TrampolineDefaultWaitGround;
 									declare Integer TrampolineDelay for Event.Object = Constants::C_TrampolineDefaultDelay;
@@ -643,7 +654,9 @@ foreach (Event in PendingEvents) {
 											if (G_TrampolinePvPWindowEnd <= 0) {
 												G_TrampolinePvPRestore = UsePvPWeapons;
 											}
-											G_TrampolinePvPWindowEnd = Now + 300;
+											// Open at the safety cap; the fire echo collapses it to a short tail once the blast lands.
+											G_TrampolinePvPWindowEnd = Now + Constants::C_TrampolinePvPMaxMs;
+											G_TrampolinePvPInFlight += 1;
 											UsePvPWeapons = True;
 											G_LastUsePvPWeapons = True;
 
@@ -658,15 +671,13 @@ foreach (Event in PendingEvents) {
 											declare TrampolineVariant = Constants::C_TrampolineVariantBase
 												+ TrampolineUp * 1000 + LaunchDown * 100 + ActionCompass * 10 + TrampolineHoriz;
 											ActionSetVariant(Event.Player, CSmMode::EActionSlot::Slot_D, TrampolineVariant);
-											// TEMP(trampoline step 4): on-screen diagnostic, remove at cleanup
-											// (dir is ACTION-space, i.e. after the calibration remap)
-											Message::SendBigMessage("Trampoline: touched, variant "^TrampolineVariant^" (up="^TrampolineUp
-												^" down="^LaunchDown^" dir="^ActionCompass^" horiz="^TrampolineHoriz
-												^") | heartbeats="^G_TrampolineHeartbeats, 3000, 3);
 										}
 									}
 								}
-								Events::Valid(Event);
+								// Discard (not Valid/PassOn): the trampoline is a stand-on pad, not a pickup.
+								// PassOn makes the engine run its default touch effect (flash, sound, hide the
+								// object) every tick of overlap; Discard suppresses it while touches keep flowing.
+								Events::Invalid(Event);
 								continue;
 							}
 						}
@@ -828,14 +839,6 @@ foreach (Player in Players) {
             if (Player.StartTime != TrampolineSpawnStart) {
                 TrampolineSpawnStart = Player.StartTime;
                 LoadTrampolineAction(Player);
-                // TEMP(trampoline respawn-fix): reload diagnostic, remove at cleanup
-                Message::SendBigMessage("Trampoline: action reloaded (spawn "^Player.StartTime^")", 2000, 3);
-            }
-
-            // TEMP(trampoline step 2): fast weapon reload for testing — enforced every tick
-            // because the spawn routine (SM::SetWeapon) resets AmmoGain on each respawn
-            if (Player.AmmoGain != 5.) {
-                Player.AmmoGain = 5.;
             }
 
             if (UsePvPWeapons != G_LastUsePvPWeapons) {
@@ -959,8 +962,9 @@ DestroyUI();
 // ---------------------------------- //
 Void DoNothing(){}
 
-// TEMP(trampoline step 1): load without ActionBind — the action must tick unbound and
-// fire only from the variant set by the mode (Slot_D is free: ObstacleLib loads no actions by default)
+// Load without ActionBind — the action must tick unbound and fire only from the variant the mode
+// sets (Slot_D is free: ObstacleLib loads no actions by default). Reloaded on every spawn edge and
+// on garbage echoes to replace the engine-corrupted instance.
 Void LoadTrampolineAction(CSmPlayer _Player) {
     if (G_TrampolineActionId == NullId) return;
     ActionLoad(_Player, CSmMode::EActionSlot::Slot_D, G_TrampolineActionId);

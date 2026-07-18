@@ -29,6 +29,14 @@
 ]
 #Const C_FallbackProjectile "TrampV1"
 
+// One shared "effect" projectile fired once per launch (any variant) to carry the
+// launch feedback: particle burst + sound. Author it once in the Action Maker as a
+// harmless bullet — Blow strength 0, Damage 0, Explode-On-All-Players OFF, very short
+// lifetime — so it never pushes or hurts anyone and never stacks with the directional
+// bullets. NOT routed through GetProjectileId (whose fallback is a real launch bullet):
+// until this model exists the effect is simply skipped, never double-launching.
+#Const C_EffectProjectile "TrampFX"
+
 // Compass table: index i = i*45 deg, rotating from world +Z toward +X.
 // Which index the editor's "N" means is the mode's business, not ours.
 #Const C_CompassDir [
@@ -42,6 +50,7 @@
 #Const C_UpwardOffset		0.15	// just above the feet — anything below ground level detonates
 									// under the floor surface and the blast does nothing
 #Const C_DownwardOffset		2.2		// above the head, shooting up, for downward launches
+#Const C_EffectHeight		1.0		// height above the feet for the TrampFX feedback bullet
 
 Ident GetProjectileId(Text _ModelName) {
 	declare ModelId = Projectile_GetModelId(_ModelName);
@@ -52,18 +61,12 @@ Ident GetProjectileId(Text _ModelName) {
 }
 
 main() {
-	// Diagnostic heartbeat: tells the mode this main() is ticking at all
-	if (Owner != Null && State_Integer1 + 2000 < Now) {
-		State_Integer1 = Now;
-		SendRulesEvent("trampoline", ["hb"], Owner, Null);
-	}
-
 	if (Variant == 0) {
 		State_Boolean1 = False;
 	} else if (!State_Boolean1 && Owner != Null && Owner.SpawnStatus == CSmPlayer::ESpawnStatus::Spawned) {
 		State_Boolean1 = True;
 
-		// Echo the received variant back to the mode (diagnostics + triggers the variant reset)
+		// Echo the fired variant to the mode: it disarms us (resets the variant) and closes the PvP window
 		SendRulesEvent("trampoline", [""^Variant], Owner, Null);
 
 		if (Variant >= C_VariantBase && Variant <= C_VariantMax) {
@@ -96,6 +99,19 @@ main() {
 			if (Down > 0) {
 				declare Position = Owner.Position + <0., C_DownwardOffset, 0.>;
 				LastProjectileId = Projectile_CreateAtLocation(GetProjectileId(C_VerticalProjectiles[Down - 1]), Null, Position, <0., 1., 0.>, <0., 1., 0.>);
+			}
+
+			// Launch feedback (particles + sound), fired last so the directional bullets
+			// above are created first — though all spawn on the same tick (main() never
+			// yields), so this doesn't delay them. One shot per launch, so it can't stack
+			// the way per-bullet effects do. Skipped while the model is absent — no
+			// GetProjectileId fallback, so no accidental extra launch. Explodes in place
+			// (zero velocity); direction is irrelevant but kept non-zero.
+			declare EffectModelId = Projectile_GetModelId(C_EffectProjectile);
+			if (EffectModelId != NullId) {
+				declare EffectPosition = Owner.Position + <0., C_EffectHeight, 0.>;
+				// capture the returned Ident (like the directional calls) so it isn't discarded
+				LastProjectileId = Projectile_CreateAtLocation(EffectModelId, Null, EffectPosition, <0., 1., 0.>, <0., 0., 0.>);
 			}
 
 			State_EntityId1 = LastProjectileId;
