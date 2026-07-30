@@ -81,6 +81,7 @@
 #Const C_TrampolineDefaultWaitGround False	// True: hold the launch until the player also touches the ground
 #Const C_TrampolineDefaultDelay 0			// ms of continuous pad contact required before the launch
 #Const C_TrampolineDelayMax 10000			// clamp ceiling for Meta_TrampolineDelay (ms)
+#Const C_TrampolineWaitGroundDelayPrefill 25	// editor convenience: delay ticking "wait until touching ground" prefills (ms), only when the current delay is shorter
 #Const C_TrampolineTouchResetGap 400		// ms without touch events after which the delay timer resets
 #Const C_TrampolineTouchMaxDist 6.			// arming guard: must span the item's TriggerShape reach (a 6x6 pad corner is ~4.24m) yet stay < a respawn distance
 #Const C_TrampolineAllowBothVertical True	// False: up > 0 suppresses the down blast
@@ -91,3 +92,78 @@
 // echo confirms the blast has landed (bullets explode immediately), collapses to a short tail.
 #Const C_TrampolinePvPMaxMs 300				// safety cap: window can't stay open longer than this after arming (used if no fire echo arrives)
 #Const C_TrampolinePvPPostFireMs 0			// extra ms to hold PvP open past the fire echo. 0 is safe for immediate-explosion bullets (blow already landed by echo time; a 1-tick cushion remains from the strict close) — only raise it if a bullet gets a delayed detonation
+#Const C_TrampolineVariantPackedMax 9989	// widest packed payload the encoders emit: up 9, down 9, compass 8 (aim), side 9
+
+// Launch abilities: the same launch, triggered by the player on keys 1-4 instead of by a pad.
+// A checkpoint (or the start spawn) grants and configures them for its section; the mode binds
+// one action slot per granted key and arms it with a trampoline variant when the key is pressed.
+#Const C_LaunchKeyCount 4					// keys 1..4 = EActionInput::Activable1..4 = action Slot_E..Slot_H
+#Const C_LaunchCompassAim 8				// compass digit meaning "push along the owner's aim direction" (0..7 are the fixed compass)
+#Const C_LaunchAimSnap False				// True: the mode snaps aim to the nearest fixed compass step, so aim mode works with the
+											// pre-aim-support Trampoline.Action.Gbx. Set False once the Gbx understands C_LaunchCompassAim.
+#Const C_LaunchDefaultOn False				// per-key defaults, shared by the editor dialog and the mode
+#Const C_LaunchDefaultUp 5
+#Const C_LaunchDefaultDown 0
+#Const C_LaunchDefaultSide 0
+#Const C_LaunchDefaultAim True				// True: follow the player's view; False: use the fixed compass below
+#Const C_LaunchDefaultCompass 0
+#Const C_LaunchDefaultCooldown 500			// ms between two launches on the same key
+#Const C_LaunchDefaultGround False			// True: refuse to launch while airborne
+#Const C_LaunchCooldownMax 10000			// clamp ceiling for Meta_Launch*_Cooldown (ms)
+// How a key press reaches the mode. Exactly one source is live, so a press can never arm two
+// launches; the debug traces in Obstacle.Script.txt report all three regardless of this value.
+//   0 = the action reports its own activation (SendRulesEvent "press" -> OnActionCustomEvent).
+//       What Nadeo's key-bound shield action and Actions/Sneak.Script.txt do, and what the
+//       rebuilt Trampoline.Action.Gbx does. Needs a Gbx built from the current action script.
+//   1 = the engine's OnActionEvent for the bound slot (not delivered for custom actions in
+//       any Nadeo mode — kept because doc.h documents it).
+//   2 = poll each bound slot's cooldown stamp, which a successful activation moves (needs the
+//       action's own Cooldown > 0 — Actions/Trampoline.Script.txt sets C_BoundCooldown).
+#Const C_LaunchTriggerEcho 0
+#Const C_LaunchTriggerEvent 1
+#Const C_LaunchTriggerPoll 2
+#Const C_LaunchTriggerMode 0
+// Which action slot actually fires a key launch. A key launch is the very same launch a pad
+// fires, so routing it through the pad slot (Slot_D) costs nothing and keeps one firing
+// instance per player: the key slots (Slot_E..H) then only carry the bind — HUD icon and
+// press echo. Introduced while a bound slot was suspected of dropping variant writes; that
+// turned out not to be the bug (an unmasked Variant read was), so either setting works.
+//   True  = arm Slot_D on a key press (pads and keys share one firing instance).
+//   False = arm the key's own slot.
+#Const C_LaunchFireOnPadSlot True
+
+// All trampoline launch-pad items (Normal + Small size families under Items\Trampolines).
+// Registered in Items::LoadItems so they spawn at roundstart; runtime + editor
+// recognise any of them via the "Trampoline" substring in the item name/path.
+#Const C_TrampolineItems [
+	"Trampolines\\1. Small\\0.5 x Y\\0-5 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\1 x Y\\1 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\1 x Y\\1 x 1 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\2 x Y\\2 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\2 x Y\\2 x 1 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\2 x Y\\2 x 2 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\4 x Y\\4 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\4 x Y\\4 x 1 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\4 x Y\\4 x 2 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\6 x Y\\6 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\6 x Y\\6 x 1 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\6 x Y\\6 x 2 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\8 x Y\\8 x 0-5 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\8 x Y\\8 x 1 Trampoline Small.Item.gbx",
+	"Trampolines\\1. Small\\8 x Y\\8 x 2 Trampoline Small.Item.gbx",
+	"Trampolines\\2. Normal\\1 x Y\\1 x 1 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\2 x Y\\2 x 1 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\2 x Y\\2 x 2 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\4 x Y\\4 x 1 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\4 x Y\\4 x 2 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\4 x Y\\4 x 4 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\6 x Y\\6 x 1 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\6 x Y\\6 x 2 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\6 x Y\\6 x 4 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\6 x Y\\6 x 6 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\8 x Y\\8 x 1 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\8 x Y\\8 x 2 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\8 x Y\\8 x 4 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\8 x Y\\8 x 6 Trampoline.Item.gbx",
+	"Trampolines\\2. Normal\\8 x Y\\8 x 8 Trampoline.Item.gbx"
+]

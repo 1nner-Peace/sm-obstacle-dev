@@ -4,6 +4,9 @@
 #Const Version           "2.8"
 #Const ScriptName        "Modes/ShootMania/Obstacle.Script.txt"
 
+// How long (ms) an OnActionEvent stays valid as the identity of a press echo. The two events
+// describe the same key press one tick apart at most; anything older is a different press.
+#Const C_LaunchInputEchoWindow 200
 
 // ---------------------------------- //
 // Libraries
@@ -544,22 +547,60 @@ foreach (Event in PendingEvents) {
             if (Event.Param1 == "trampoline") {
                 declare Payload = "?";
                 if (Event.Param2.count > 0) Payload = Event.Param2[0];
-                if (Payload != "hb") {
+                if (Payload == "press") {
+                    // A bound key slot reporting its own activation. Which key it was is not in
+                    // the echo: Event.ShooterActionSlot does not carry the slot it was sent from,
+                    // so fall back to the key of the OnActionEvent the same press produced, and
+                    // only then to "the one granted key".
+                    switchtype (Event.ShooterEntity) {
+                        case CSmPlayer: {
+                            declare Presser = (Event.ShooterEntity as CSmPlayer);
+                            declare PressedKey = LaunchKeyFromEvent(Event.ShooterActionSlot);
+                            if (PressedKey <= 0) {
+                                declare Integer LaunchLastInputKey for Presser = 0;
+                                declare Integer LaunchLastInputTime for Presser = -1;
+                                if (LaunchLastInputKey > 0 && Now - LaunchLastInputTime <= C_LaunchInputEchoWindow) {
+                                    PressedKey = LaunchLastInputKey;
+                                }
+                            }
+                            if (PressedKey <= 0) {
+                                // No input event to pair it with: unambiguous only while a single
+                                // key is granted, which is the case worth rescuing.
+                                PressedKey = SoleGrantedLaunchKey(Presser);
+                            }
+                            if (PressedKey > 0 && Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerEcho) {
+                                TryLaunchOnKey(Presser, PressedKey);
+                            }
+                        }
+                        default: { DoNothing(); }
+                    }
+                }
+                else if (Payload != "hb") {
                     switchtype (Event.ShooterEntity) {
                         case CSmPlayer: {
                             declare Shooter = (Event.ShooterEntity as CSmPlayer);
-                            declare EchoedVariant = TL::ToInteger(Payload);
+                            // Low 16 bits only: an action instance carrying an energy gauge
+                            // reads its Variant back as EnergyMax*65536 + what was armed, and
+                            // an older Gbx echoes that raw value. Masking here keeps the mode
+                            // working with either build.
+                            declare EchoedVariant = TL::ToInteger(Payload) % 65536;
                             if (EchoedVariant >= Constants::C_TrampolineVariantBase
-                                && EchoedVariant <= Constants::C_TrampolineVariantBase + 9979) {
+                                && EchoedVariant <= Constants::C_TrampolineVariantBase + Constants::C_TrampolineVariantPackedMax) {
                                 // Normal launch: disarm so the action can fire again next touch
-                                ActionSetVariant(Shooter, CSmMode::EActionSlot::Slot_D, 0);
+                                // or key press (pad slot and key slots share this bookkeeping)
+                                DisarmLaunch(Shooter);
                             } else {
-                                // Garbage echo (0x27100000): the engine re-initialized the action
-                                // (respawn, checkpoint weapon set, ...) and corrupted the slot
-                                // variant; writes no longer reach the instance. Replace it with a
-                                // fresh one — the corrupt instance fires exactly once, so this
-                                // self-heals every corruption trigger, known or not.
-                                LoadTrampolineAction(Shooter);
+                                // An echo that is not a launch encoding: the action fired on a
+                                // value the mode never wrote. A Gbx built before the Variant
+                                // masking does exactly this — a disarmed instance reads its own
+                                // EnergyMax*65536, which is not 0, so it "fires" once on it.
+                                //
+                                // Ignore it. Reloading the slot here produced an endless
+                                // reload -> fresh instance -> stray echo -> reload storm in-game
+                                // (a permanent "fired 419430400" flood that also wiped every
+                                // armed launch before it could fire), while the stray echo on its
+                                // own is harmless: the instance goes quiet after that one shot.
+                                DoNothing();
                             }
                             // This armed launch has resolved (fired, or corrupt and replaced): retire it
                             // from the in-flight count. Once nothing else is still waiting to fire, collapse
@@ -599,7 +640,7 @@ foreach (Event in PendingEvents) {
 						// Trampoline item: arm the trampoline action to launch the toucher
 						if (Event.Object != Null && Event.Player != Null) {
 							declare Text ItemName for Event.Object = "";
-							if (ItemName == Constants::C_ItemTrampoline) {
+							if (TL::Find("Trampoline", ItemName, False, True)) {
 								// Arming guard: the OnPlayerTouchesObject event fires across the whole TriggerShape,
 									// but arming must reach every point in it (a 6x6 pad corner is ~4.24m from the anchor).
 									// Kept below a respawn distance so it still drops stale touches queued across a respawn.
@@ -648,29 +689,14 @@ foreach (Event in PendingEvents) {
 										}
 
 										if (TrampolineUp > 0 || LaunchDown > 0 || TrampolineHoriz > 0) {
-											// Open a short PvP window so the blast can push the player.
-											// G_LastUsePvPWeapons is set too, so the "used PvP weapons" run-stamp
-											// stays suppressed (a mode-sanctioned launch is not player PvP).
-											if (G_TrampolinePvPWindowEnd <= 0) {
-												G_TrampolinePvPRestore = UsePvPWeapons;
-											}
-											// Open at the safety cap; the fire echo collapses it to a short tail once the blast lands.
-											G_TrampolinePvPWindowEnd = Now + Constants::C_TrampolinePvPMaxMs;
-											G_TrampolinePvPInFlight += 1;
-											UsePvPWeapons = True;
-											G_LastUsePvPWeapons = True;
-
 											// Compass calibration: editor space (N..NW clockwise) -> action space
-											declare Steps = TrampolineCompass;
-											if (Constants::C_TrampolineCompassMirror) {
-												Steps = (8 - TrampolineCompass) % 8;
-											}
-											declare ActionCompass = (Steps + Constants::C_TrampolineCompassOffset) % 8;
+											declare ActionCompass = LaunchActionCompass(TrampolineCompass);
 
 											// Encoding v2 (must match the action): base + up*1000 + down*100 + compass*10 + horiz
 											declare TrampolineVariant = Constants::C_TrampolineVariantBase
 												+ TrampolineUp * 1000 + LaunchDown * 100 + ActionCompass * 10 + TrampolineHoriz;
-											ActionSetVariant(Event.Player, CSmMode::EActionSlot::Slot_D, TrampolineVariant);
+											// Slot index 0 = the pad slot; opens the PvP window and arms the action
+											ArmLaunch(Event.Player, 0, TrampolineVariant);
 										}
 									}
 								}
@@ -711,6 +737,28 @@ foreach (Event in PendingEvents) {
 
         case CSmModeEvent::EType::OnPlayerTriggersSector: {
             PendingCaptures.add(Event);
+        }
+
+        // A player pressed a key. Verified in-game: this arrives for keys 1..4 with the pressed
+        // input in Event.ActionInput (Activable1..4), while Event.Action_Slot is always Slot_A —
+        // the slot is meaningless here, the input is what identifies the key. TryLaunchOnKey
+        // checks the per-key gates (granted, cooldown, touching ground) before arming a launch.
+        case CSmModeEvent::EType::OnActionEvent: {
+            if (Event.Player != Null) {
+                declare LaunchKey = LaunchKeyFromInput(Event.ActionInput);
+                if (LaunchKey > 0) {
+                    // Remember the key for the press echo, which carries no input of its own
+                    // (and no usable slot either) — see the OnActionCustomEvent handler.
+                    declare Integer LaunchLastInputKey for Event.Player = 0;
+                    declare Integer LaunchLastInputTime for Event.Player = -1;
+                    LaunchLastInputKey = LaunchKey;
+                    LaunchLastInputTime = Now;
+                    if (Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerEvent) {
+                        TryLaunchOnKey(Event.Player, LaunchKey);
+                    }
+                }
+            }
+            Events::Valid(Event);
         }
 
         default: {
@@ -790,6 +838,7 @@ foreach (Player in AllPlayers) {
             if (!Player::isInitialized(Player)) {
                 Obstacle::NewPlayer(Player);
                 LoadTrampolineAction(Player);
+                LoadLaunchActions(Player);
             } else if (!Player::hasTabsInitialized(Player)) {
                 declare CUIConfig UI <=> UIManager.GetUI(Player);
                 Tabs::UseTabs(UI, "ScoresTable");
@@ -836,9 +885,44 @@ foreach (Player in Players) {
             // it. Reload a fresh instance on every spawn — StartTime changes per
             // spawn, so this catches all spawn paths (RS, portals, waypoint jumps).
             declare Integer TrampolineSpawnStart for Player = -1;
+            declare Ident LaunchSection for Player = NullId;
+            declare Boolean LaunchNeedsRefresh for Player = True;
             if (Player.StartTime != TrampolineSpawnStart) {
                 TrampolineSpawnStart = Player.StartTime;
-                LoadTrampolineAction(Player);
+                // Replaces the pad slot and forgets the bindings the spawn destroyed;
+                // the section refresh just below rebinds what this section grants.
+                LoadLaunchActions(Player);
+                LaunchNeedsRefresh = True;
+            }
+
+            // Launch abilities are granted per section: re-read them whenever the governing
+            // landmark changes (checkpoint captured, cp jump, portal, restart) and after a
+            // spawn, whose fresh action instances start out unbound.
+            if (LaunchNeedsRefresh || LaunchSection != Player::GetSectionAnchor(Player)) {
+                LaunchNeedsRefresh = False;
+                LaunchSection = Player::GetSectionAnchor(Player);
+                LoadLaunchConfig(Player);
+                ApplyLaunchBinds(Player);
+            }
+
+            // Fallback key-press detection, used instead of OnActionEvent when that event
+            // turns out not to reach the mode: activating a bound action restarts its
+            // cooldown, so a moved stamp is a press. First sighting only records the stamp.
+            if (Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerPoll) {
+                declare Integer[] LaunchCooldownStamp for Player = [];
+                if (LaunchCooldownStamp.count < Constants::C_LaunchKeyCount) {
+                    LaunchCooldownStamp = [-1, -1, -1, -1];
+                }
+                for (LaunchKey, 1, Constants::C_LaunchKeyCount) {
+                    declare LaunchState <=> ActionsManager.Action_GetState(Player, LaunchStateSlot(LaunchKey));
+                    if (LaunchState != Null) {
+                        if (LaunchCooldownStamp[LaunchKey - 1] >= 0
+                            && LaunchState.CooldownStartTime != LaunchCooldownStamp[LaunchKey - 1]) {
+                            TryLaunchOnKey(Player, LaunchKey);
+                        }
+                        LaunchCooldownStamp[LaunchKey - 1] = LaunchState.CooldownStartTime;
+                    }
+                }
             }
 
             if (UsePvPWeapons != G_LastUsePvPWeapons) {
@@ -971,6 +1055,331 @@ Void LoadTrampolineAction(CSmPlayer _Player) {
     // Clear the slot variant so the fresh instance can't fire on a stale or
     // garbage value (armed-at-death leftovers, post-respawn corruption)
     ActionSetVariant(_Player, CSmMode::EActionSlot::Slot_D, 0);
+}
+
+// ---------------------------------- //
+// Launch abilities: the trampoline launch, triggered by the player on keys 1..4 instead of
+// by a pad. A checkpoint (or the start spawn) grants and configures them for its section.
+//
+// Keys 1..4 (Activable1..4) live in Slot_E..Slot_H and run the same action model the pads
+// use in Slot_D. A slot is loaded inert (variant 0) and only *bound* while the player's
+// current section grants that key, so the HUD shows exactly the abilities they have.
+// Pressing a bound key makes the mode write a launch variant into that slot — the same
+// arming a pad touch does, PvP window included — and the fire echo disarms it again.
+// Slot index used below: 0 = the pad slot, 1..4 = key 1..4.
+// ---------------------------------- //
+CSmMode::EActionSlot LaunchSlot(Integer _SlotIndex) {
+    switch (_SlotIndex) {
+        case 1: return CSmMode::EActionSlot::Slot_E;
+        case 2: return CSmMode::EActionSlot::Slot_F;
+        case 3: return CSmMode::EActionSlot::Slot_G;
+        case 4: return CSmMode::EActionSlot::Slot_H;
+    }
+    return CSmMode::EActionSlot::Slot_D;
+}
+
+CSmMode::EActionInput LaunchInput(Integer _Key) {
+    switch (_Key) {
+        case 2: return CSmMode::EActionInput::Activable2;
+        case 3: return CSmMode::EActionInput::Activable3;
+        case 4: return CSmMode::EActionInput::Activable4;
+    }
+    return CSmMode::EActionInput::Activable1;
+}
+
+// The pressed input identifies the key. This is the reliable mapping: an OnActionEvent for
+// keys 1..4 carries Activable1..4 here (verified in-game), whatever its Action_Slot says.
+Integer LaunchKeyFromInput(CSmModeEvent::EActionInput _Input) {
+    switch (_Input) {
+        case CSmModeEvent::EActionInput::Activable1: return 1;
+        case CSmModeEvent::EActionInput::Activable2: return 2;
+        case CSmModeEvent::EActionInput::Activable3: return 3;
+        case CSmModeEvent::EActionInput::Activable4: return 4;
+    }
+    return 0;
+}
+
+// Action events carry their own slot enum, distinct from the one ActionLoad/ActionBind take,
+// so a press has to be mapped back by hand. 0 = not one of our launch slots. In practice the
+// engine reports Slot_A for every action event, so this rarely resolves anything.
+Integer LaunchKeyFromEvent(CSmModeEvent::EActionSlot _EventSlot) {
+    switch (_EventSlot) {
+        case CSmModeEvent::EActionSlot::Slot_E: return 1;
+        case CSmModeEvent::EActionSlot::Slot_F: return 2;
+        case CSmModeEvent::EActionSlot::Slot_G: return 3;
+        case CSmModeEvent::EActionSlot::Slot_H: return 4;
+    }
+    return 0;
+}
+
+// Same slots again in the action manager's enum, for reading a slot's live state
+CActionManager::EActionSlot LaunchStateSlot(Integer _Key) {
+    switch (_Key) {
+        case 2: return CActionManager::EActionSlot::Slot_F;
+        case 3: return CActionManager::EActionSlot::Slot_G;
+        case 4: return CActionManager::EActionSlot::Slot_H;
+    }
+    return CActionManager::EActionSlot::Slot_E;
+}
+
+// Editor compass (N..NW clockwise) -> action compass index (45 deg steps, +Z toward +X)
+Integer LaunchActionCompass(Integer _EditorCompass) {
+    declare Steps = _EditorCompass;
+    if (Constants::C_TrampolineCompassMirror) {
+        Steps = (8 - _EditorCompass) % 8;
+    }
+    return (Steps + Constants::C_TrampolineCompassOffset) % 8;
+}
+
+// Action compass index nearest to where the player looks, for aim-directed launches while
+// C_LaunchAimSnap is on (i.e. until the action Gbx resolves C_LaunchCompassAim itself and
+// aims continuously). No calibration applied: this is a real world direction and the
+// action's compass table is world space — the calibration only maps the editor's "N".
+Integer LaunchAimCompass(CSmPlayer _Player) {
+    declare Aim = _Player.AimDirection;
+    if (Aim.X == 0. && Aim.Z == 0.) {
+        return 0;
+    }
+    declare Step = ML::NearestInteger(ML::Atan2(Aim.X, Aim.Z) / (ML::PI() / 4.));
+    return (Step + 8) % 8;
+}
+
+// Read the launch settings off the landmark governing the player's current section — the
+// last checkpoint they captured, or the spawn before the first one. No landmark (spectator,
+// pre-spawn, legacy map without the metadata) leaves every key ungranted.
+Void LoadLaunchConfig(CSmPlayer _Player) {
+    declare Boolean[] LaunchOn for _Player = [];
+    declare Integer[] LaunchUp for _Player = [];
+    declare Integer[] LaunchDown for _Player = [];
+    declare Integer[] LaunchSide for _Player = [];
+    declare Boolean[] LaunchAim for _Player = [];
+    declare Integer[] LaunchCompass for _Player = [];
+    declare Integer[] LaunchCooldown for _Player = [];
+    declare Boolean[] LaunchGround for _Player = [];
+    declare Integer[] LaunchReadyAt for _Player = [];
+
+    LaunchOn = [False, False, False, False];
+    LaunchUp = [0, 0, 0, 0];
+    LaunchDown = [0, 0, 0, 0];
+    LaunchSide = [0, 0, 0, 0];
+    LaunchAim = [True, True, True, True];
+    LaunchCompass = [0, 0, 0, 0];
+    LaunchCooldown = [0, 0, 0, 0];
+    LaunchGround = [False, False, False, False];
+    LaunchReadyAt = [0, 0, 0, 0];
+
+    declare Section = Player::GetSectionAnchor(_Player);
+    if (!MapLandmarks.existskey(Section)) {
+        return;
+    }
+    declare Anchor <=> MapLandmarks[Section];
+
+    declare metadata Meta_Launch1_On for Anchor = Constants::C_LaunchDefaultOn;
+    declare metadata Meta_Launch1_Up for Anchor = Constants::C_LaunchDefaultUp;
+    declare metadata Meta_Launch1_Down for Anchor = Constants::C_LaunchDefaultDown;
+    declare metadata Meta_Launch1_Side for Anchor = Constants::C_LaunchDefaultSide;
+    declare metadata Meta_Launch1_Aim for Anchor = Constants::C_LaunchDefaultAim;
+    declare metadata Meta_Launch1_Compass for Anchor = Constants::C_LaunchDefaultCompass;
+    declare metadata Meta_Launch1_Cooldown for Anchor = Constants::C_LaunchDefaultCooldown;
+    declare metadata Meta_Launch1_Ground for Anchor = Constants::C_LaunchDefaultGround;
+
+    declare metadata Meta_Launch2_On for Anchor = Constants::C_LaunchDefaultOn;
+    declare metadata Meta_Launch2_Up for Anchor = Constants::C_LaunchDefaultUp;
+    declare metadata Meta_Launch2_Down for Anchor = Constants::C_LaunchDefaultDown;
+    declare metadata Meta_Launch2_Side for Anchor = Constants::C_LaunchDefaultSide;
+    declare metadata Meta_Launch2_Aim for Anchor = Constants::C_LaunchDefaultAim;
+    declare metadata Meta_Launch2_Compass for Anchor = Constants::C_LaunchDefaultCompass;
+    declare metadata Meta_Launch2_Cooldown for Anchor = Constants::C_LaunchDefaultCooldown;
+    declare metadata Meta_Launch2_Ground for Anchor = Constants::C_LaunchDefaultGround;
+
+    declare metadata Meta_Launch3_On for Anchor = Constants::C_LaunchDefaultOn;
+    declare metadata Meta_Launch3_Up for Anchor = Constants::C_LaunchDefaultUp;
+    declare metadata Meta_Launch3_Down for Anchor = Constants::C_LaunchDefaultDown;
+    declare metadata Meta_Launch3_Side for Anchor = Constants::C_LaunchDefaultSide;
+    declare metadata Meta_Launch3_Aim for Anchor = Constants::C_LaunchDefaultAim;
+    declare metadata Meta_Launch3_Compass for Anchor = Constants::C_LaunchDefaultCompass;
+    declare metadata Meta_Launch3_Cooldown for Anchor = Constants::C_LaunchDefaultCooldown;
+    declare metadata Meta_Launch3_Ground for Anchor = Constants::C_LaunchDefaultGround;
+
+    declare metadata Meta_Launch4_On for Anchor = Constants::C_LaunchDefaultOn;
+    declare metadata Meta_Launch4_Up for Anchor = Constants::C_LaunchDefaultUp;
+    declare metadata Meta_Launch4_Down for Anchor = Constants::C_LaunchDefaultDown;
+    declare metadata Meta_Launch4_Side for Anchor = Constants::C_LaunchDefaultSide;
+    declare metadata Meta_Launch4_Aim for Anchor = Constants::C_LaunchDefaultAim;
+    declare metadata Meta_Launch4_Compass for Anchor = Constants::C_LaunchDefaultCompass;
+    declare metadata Meta_Launch4_Cooldown for Anchor = Constants::C_LaunchDefaultCooldown;
+    declare metadata Meta_Launch4_Ground for Anchor = Constants::C_LaunchDefaultGround;
+
+    LaunchOn = [Meta_Launch1_On, Meta_Launch2_On, Meta_Launch3_On, Meta_Launch4_On];
+    LaunchUp = [
+        ML::Clamp(Meta_Launch1_Up, 0, 9), ML::Clamp(Meta_Launch2_Up, 0, 9),
+        ML::Clamp(Meta_Launch3_Up, 0, 9), ML::Clamp(Meta_Launch4_Up, 0, 9)
+    ];
+    LaunchDown = [
+        ML::Clamp(Meta_Launch1_Down, 0, 9), ML::Clamp(Meta_Launch2_Down, 0, 9),
+        ML::Clamp(Meta_Launch3_Down, 0, 9), ML::Clamp(Meta_Launch4_Down, 0, 9)
+    ];
+    LaunchSide = [
+        ML::Clamp(Meta_Launch1_Side, 0, 9), ML::Clamp(Meta_Launch2_Side, 0, 9),
+        ML::Clamp(Meta_Launch3_Side, 0, 9), ML::Clamp(Meta_Launch4_Side, 0, 9)
+    ];
+    LaunchAim = [Meta_Launch1_Aim, Meta_Launch2_Aim, Meta_Launch3_Aim, Meta_Launch4_Aim];
+    LaunchCompass = [
+        ML::Clamp(Meta_Launch1_Compass, 0, 7), ML::Clamp(Meta_Launch2_Compass, 0, 7),
+        ML::Clamp(Meta_Launch3_Compass, 0, 7), ML::Clamp(Meta_Launch4_Compass, 0, 7)
+    ];
+    LaunchCooldown = [
+        ML::Clamp(Meta_Launch1_Cooldown, 0, Constants::C_LaunchCooldownMax),
+        ML::Clamp(Meta_Launch2_Cooldown, 0, Constants::C_LaunchCooldownMax),
+        ML::Clamp(Meta_Launch3_Cooldown, 0, Constants::C_LaunchCooldownMax),
+        ML::Clamp(Meta_Launch4_Cooldown, 0, Constants::C_LaunchCooldownMax)
+    ];
+    LaunchGround = [Meta_Launch1_Ground, Meta_Launch2_Ground, Meta_Launch3_Ground, Meta_Launch4_Ground];
+}
+
+// The single granted key, or 0 when none or several are granted. Only used to rescue a press
+// echo that arrived without a usable slot.
+Integer SoleGrantedLaunchKey(CSmPlayer _Player) {
+    declare Boolean[] LaunchOn for _Player = [];
+    declare Found = 0;
+    for (Key, 1, Constants::C_LaunchKeyCount) {
+        if (LaunchOn.count >= Key && LaunchOn[Key - 1]) {
+            if (Found > 0) return 0;
+            Found = Key;
+        }
+    }
+    return Found;
+}
+
+// Bound key = granted ability. Unbinding is what revokes it at the next checkpoint.
+//
+// A slot is only touched when its granted state actually changes: re-creating an instance is
+// not free (it resets the action's own state and costs an echo), and this runs on every section
+// change. A map or section with no launch abilities makes no action calls at all.
+Void ApplyLaunchBinds(CSmPlayer _Player) {
+    if (G_TrampolineActionId == NullId) return;
+    declare Boolean[] LaunchOn for _Player = [];
+    declare Boolean[] LaunchBound for _Player = [];
+    if (LaunchBound.count < Constants::C_LaunchKeyCount) {
+        LaunchBound = [False, False, False, False];
+    }
+
+    for (Key, 1, Constants::C_LaunchKeyCount) {
+        declare Granted = LaunchOn.count >= Key && LaunchOn[Key - 1];
+        if (Granted == LaunchBound[Key - 1]) {
+            continue;
+        }
+        LaunchBound[Key - 1] = Granted;
+        if (Granted) {
+            ActionLoad(_Player, LaunchSlot(Key), G_TrampolineActionId);
+            ActionBind(_Player, LaunchSlot(Key), LaunchInput(Key));
+            // Disarmed, so a fresh instance can't fire on whatever the slot held before
+            ActionSetVariant(_Player, LaunchSlot(Key), 0);
+        } else {
+            ActionBind(_Player, LaunchSlot(Key), CSmMode::EActionInput::None);
+        }
+    }
+}
+
+// A spawn destroys the loaded instances and their bindings (and corrupts what survives), so
+// everything the mode believes about this player's slots is stale. The section refresh that
+// follows rebinds whatever the new section grants; the pad slot is replaced here because a
+// spawn corrupts it whether or not any launch key is involved.
+Void LoadLaunchActions(CSmPlayer _Player) {
+    declare Boolean[] LaunchBound for _Player = [];
+    declare Integer[] LaunchArmedSlots for _Player = [];
+    declare Integer[] LaunchCooldownStamp for _Player = [];
+    LaunchBound = [False, False, False, False];
+    LaunchArmedSlots = [];
+    LaunchCooldownStamp = [-1, -1, -1, -1];
+    LoadTrampolineAction(_Player);
+}
+
+// Open the window in which a blast may push players (G_LastUsePvPWeapons keeps the "used PvP
+// weapons" run-stamp suppressed — a mode-sanctioned launch is not player PvP). Opened at the
+// safety cap; the fire echo collapses it to a short tail once the blast lands.
+Void OpenLaunchPvPWindow() {
+    if (G_TrampolinePvPWindowEnd <= 0) {
+        G_TrampolinePvPRestore = UsePvPWeapons;
+    }
+    G_TrampolinePvPWindowEnd = Now + Constants::C_TrampolinePvPMaxMs;
+    UsePvPWeapons = True;
+    G_LastUsePvPWeapons = True;
+}
+
+// Arm one launch: open the PvP window, remember which slot is waiting to fire, then hand the
+// variant to the action.
+Void ArmLaunch(CSmPlayer _Player, Integer _SlotIndex, Integer _Variant) {
+    OpenLaunchPvPWindow();
+    G_TrampolinePvPInFlight += 1;
+
+    declare Integer[] LaunchArmedSlots for _Player = [];
+    LaunchArmedSlots.add(_SlotIndex);
+
+    ActionSetVariant(_Player, LaunchSlot(_SlotIndex), _Variant);
+}
+
+// A fire echo resolves the oldest armed slot (launches fire in the order they were armed).
+// Falling back to the pad slot keeps an echo with nothing queued harmless.
+Void DisarmLaunch(CSmPlayer _Player) {
+    declare Integer[] LaunchArmedSlots for _Player = [];
+    declare SlotIndex = 0;
+    if (LaunchArmedSlots.count > 0) {
+        SlotIndex = LaunchArmedSlots[0];
+        LaunchArmedSlots.removekey(0);
+    }
+    ActionSetVariant(_Player, LaunchSlot(SlotIndex), 0);
+}
+
+// A granted key was pressed: check the section's gates, then arm that key's slot exactly the
+// way a pad touch arms Slot_D.
+Void TryLaunchOnKey(CSmPlayer _Player, Integer _Key) {
+    if (_Player.SpawnStatus != CSmPlayer::ESpawnStatus::Spawned) { return; }
+
+    declare Boolean[] LaunchOn for _Player = [];
+    if (LaunchOn.count < _Key || !LaunchOn[_Key - 1]) { return; }
+
+    declare Integer[] LaunchUp for _Player = [];
+    declare Integer[] LaunchDown for _Player = [];
+    declare Integer[] LaunchSide for _Player = [];
+    declare Boolean[] LaunchAim for _Player = [];
+    declare Integer[] LaunchCompass for _Player = [];
+    declare Integer[] LaunchCooldown for _Player = [];
+    declare Boolean[] LaunchGround for _Player = [];
+    declare Integer[] LaunchReadyAt for _Player = [];
+    declare Index = _Key - 1;
+
+    if (LaunchGround[Index] && !_Player.IsTouchingGround) { return; }
+    if (Now < LaunchReadyAt[Index]) { return; }
+
+    // Policy: optionally suppress the down blast when an up blast fires too
+    declare LaunchDownStrength = LaunchDown[Index];
+    if (!Constants::C_TrampolineAllowBothVertical && LaunchUp[Index] > 0) {
+        LaunchDownStrength = 0;
+    }
+    if (LaunchUp[Index] <= 0 && LaunchDownStrength <= 0 && LaunchSide[Index] <= 0) { return; }
+
+    declare ActionCompass = LaunchActionCompass(LaunchCompass[Index]);
+    if (LaunchAim[Index]) {
+        // Aim-directed: hand the action the "use the owner's aim" marker, or the nearest
+        // fixed step while the Gbx still predates that marker (C_LaunchAimSnap).
+        ActionCompass = Constants::C_LaunchCompassAim;
+        if (Constants::C_LaunchAimSnap) {
+            ActionCompass = LaunchAimCompass(_Player);
+        }
+    }
+
+    // Encoding v2 (must match the action): base + up*1000 + down*100 + compass*10 + side
+    declare LaunchVariant = Constants::C_TrampolineVariantBase
+        + LaunchUp[Index] * 1000 + LaunchDownStrength * 100 + ActionCompass * 10 + LaunchSide[Index];
+    // Fire through the pad slot by default (see C_LaunchFireOnPadSlot): a key launch is the
+    // same launch a pad fires, so the key slots only need to carry the bind.
+    declare FireSlot = _Key;
+    if (Constants::C_LaunchFireOnPadSlot) {
+        FireSlot = 0;
+    }
+    ArmLaunch(_Player, FireSlot, LaunchVariant);
+    LaunchReadyAt[Index] = Now + LaunchCooldown[Index];
 }
 
 Void CreateUI(Boolean _Replace) {
