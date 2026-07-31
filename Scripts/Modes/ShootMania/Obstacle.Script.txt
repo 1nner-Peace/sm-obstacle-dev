@@ -4,10 +4,6 @@
 #Const Version           "2.8"
 #Const ScriptName        "Modes/ShootMania/Obstacle.Script.txt"
 
-// How long (ms) an OnActionEvent stays valid as the identity of a press echo. The two events
-// describe the same key press one tick apart at most; anything older is a different press.
-#Const C_LaunchInputEchoWindow 200
-
 // ---------------------------------- //
 // Libraries
 // ---------------------------------- //
@@ -109,6 +105,7 @@ declare Ident   G_ObstacleModelId;
 declare Boolean G_ForceInvisibleSkin;
 declare Ident   G_WayPointSpawn;
 declare Ident   G_TrampolineActionId;
+declare Ident[] G_LaunchActionIds;	// one per launch key, index 0 = key 1 (see C_LaunchActionModels)
 declare Integer G_TrampolinePvPWindowEnd;
 declare Boolean G_TrampolinePvPRestore;
 declare Integer G_TrampolinePvPInFlight;	// launches armed but not yet confirmed fired; the window only collapses when this hits 0
@@ -241,6 +238,11 @@ G_TrampolinePvPRestore = False;
 G_TrampolinePvPInFlight = 0;
 ActionList_Begin();
 G_TrampolineActionId = ActionList_Add("Trampoline.Action.Gbx");
+// One model per launch key, so a press echo identifies its key through Event.ActionId
+G_LaunchActionIds = [];
+foreach (ModelName in Constants::C_LaunchActionModels) {
+	G_LaunchActionIds.add(ActionList_Add(ModelName));
+}
 ActionList_End();
 ***
 
@@ -548,28 +550,25 @@ foreach (Event in PendingEvents) {
                 declare Payload = "?";
                 if (Event.Param2.count > 0) Payload = Event.Param2[0];
                 if (Payload == "press") {
-                    // A bound key slot reporting its own activation. Which key it was is not in
-                    // the echo: Event.ShooterActionSlot does not carry the slot it was sent from,
-                    // so fall back to the key of the OnActionEvent the same press produced, and
-                    // only then to "the one granted key".
+                    // A bound key slot reporting its own activation. The event's own slot fields
+                    // are useless here (ShooterActionSlot is always Slot_A, ShooterActionId is
+                    // empty) and the OnActionEvent that carries a key is only delivered for inputs
+                    // with no action bound — so before the per-key models existed, nothing could
+                    // tell two granted keys apart and both fell through to the single-granted-key
+                    // rescue, which is why granting a second key killed both.
+                    //
+                    // Event.ActionId names the model that sent the echo, and each key slot runs
+                    // its own copy, so the key is now in the event itself.
                     switchtype (Event.ShooterEntity) {
                         case CSmPlayer: {
                             declare Presser = (Event.ShooterEntity as CSmPlayer);
-                            declare PressedKey = LaunchKeyFromEvent(Event.ShooterActionSlot);
-                            if (PressedKey <= 0) {
-                                declare Integer LaunchLastInputKey for Presser = 0;
-                                declare Integer LaunchLastInputTime for Presser = -1;
-                                if (LaunchLastInputKey > 0 && Now - LaunchLastInputTime <= C_LaunchInputEchoWindow) {
-                                    PressedKey = LaunchLastInputKey;
-                                }
-                            }
-                            if (PressedKey <= 0) {
-                                // No input event to pair it with: unambiguous only while a single
-                                // key is granted, which is the case worth rescuing.
-                                PressedKey = SoleGrantedLaunchKey(Presser);
-                            }
-                            if (PressedKey > 0 && Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerEcho) {
-                                TryLaunchOnKey(Presser, PressedKey);
+                            declare ModelKey = LaunchKeyFromActionId(Event.ActionId);
+                            // An echo from any other model is ignored: only the key slots are ever
+                            // bound, so only they can send a press. Guessing a key here (the old
+                            // "the section grants exactly one key" rescue) is what broke as soon
+                            // as a section granted two.
+                            if (ModelKey > 0) {
+                                TryLaunchOnKey(Presser, ModelKey);
                             }
                         }
                         default: { DoNothing(); }
@@ -739,28 +738,11 @@ foreach (Event in PendingEvents) {
             PendingCaptures.add(Event);
         }
 
-        // A player pressed a key. Verified in-game: this arrives for keys 1..4 with the pressed
-        // input in Event.ActionInput (Activable1..4), while Event.Action_Slot is always Slot_A —
-        // the slot is meaningless here, the input is what identifies the key. TryLaunchOnKey
-        // checks the per-key gates (granted, cooldown, touching ground) before arming a launch.
-        case CSmModeEvent::EType::OnActionEvent: {
-            if (Event.Player != Null) {
-                declare LaunchKey = LaunchKeyFromInput(Event.ActionInput);
-                if (LaunchKey > 0) {
-                    // Remember the key for the press echo, which carries no input of its own
-                    // (and no usable slot either) — see the OnActionCustomEvent handler.
-                    declare Integer LaunchLastInputKey for Event.Player = 0;
-                    declare Integer LaunchLastInputTime for Event.Player = -1;
-                    LaunchLastInputKey = LaunchKey;
-                    LaunchLastInputTime = Now;
-                    if (Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerEvent) {
-                        TryLaunchOnKey(Event.Player, LaunchKey);
-                    }
-                }
-            }
-            Events::Valid(Event);
-        }
-
+        // No OnActionEvent case: the engine delivers it only for inputs that NO action is bound
+        // to (verified in-game — pressing a granted, bound key produces the action's own press
+        // echo and no OnActionEvent, pressing an ungranted key produces the reverse). So it can
+        // never report a launch key that is actually usable, and using it to launch would fire on
+        // keys the section hasn't granted. The press echo's Event.ActionId is the identity source.
         default: {
             Events::Valid(Event);
         }
@@ -903,26 +885,6 @@ foreach (Player in Players) {
                 LaunchSection = Player::GetSectionAnchor(Player);
                 LoadLaunchConfig(Player);
                 ApplyLaunchBinds(Player);
-            }
-
-            // Fallback key-press detection, used instead of OnActionEvent when that event
-            // turns out not to reach the mode: activating a bound action restarts its
-            // cooldown, so a moved stamp is a press. First sighting only records the stamp.
-            if (Constants::C_LaunchTriggerMode == Constants::C_LaunchTriggerPoll) {
-                declare Integer[] LaunchCooldownStamp for Player = [];
-                if (LaunchCooldownStamp.count < Constants::C_LaunchKeyCount) {
-                    LaunchCooldownStamp = [-1, -1, -1, -1];
-                }
-                for (LaunchKey, 1, Constants::C_LaunchKeyCount) {
-                    declare LaunchState <=> ActionsManager.Action_GetState(Player, LaunchStateSlot(LaunchKey));
-                    if (LaunchState != Null) {
-                        if (LaunchCooldownStamp[LaunchKey - 1] >= 0
-                            && LaunchState.CooldownStartTime != LaunchCooldownStamp[LaunchKey - 1]) {
-                            TryLaunchOnKey(Player, LaunchKey);
-                        }
-                        LaunchCooldownStamp[LaunchKey - 1] = LaunchState.CooldownStartTime;
-                    }
-                }
             }
 
             if (UsePvPWeapons != G_LastUsePvPWeapons) {
@@ -1087,39 +1049,21 @@ CSmMode::EActionInput LaunchInput(Integer _Key) {
     return CSmMode::EActionInput::Activable1;
 }
 
-// The pressed input identifies the key. This is the reliable mapping: an OnActionEvent for
-// keys 1..4 carries Activable1..4 here (verified in-game), whatever its Action_Slot says.
-Integer LaunchKeyFromInput(CSmModeEvent::EActionInput _Input) {
-    switch (_Input) {
-        case CSmModeEvent::EActionInput::Activable1: return 1;
-        case CSmModeEvent::EActionInput::Activable2: return 2;
-        case CSmModeEvent::EActionInput::Activable3: return 3;
-        case CSmModeEvent::EActionInput::Activable4: return 4;
+// The key that a press echo came from, read off the *model* that sent it. Each key slot is
+// loaded with its own copy of the trampoline action (C_LaunchActionModels), and every action
+// event names its model in Event.ActionId — the one piece of identity a bound action's echo does
+// carry (verified in-game: ActionId "Trampoline.Action.Gbx" while ShooterActionId was empty and
+// ShooterActionSlot was Slot_A). 0 = not one of the key models (e.g. the pad slot's fire echo).
+Integer LaunchKeyFromActionId(Text _ActionId) {
+    if (_ActionId == "") { return 0; }
+    declare Key = 0;
+    foreach (ModelName in Constants::C_LaunchActionModels) {
+        Key += 1;
+        if (ModelName == _ActionId) {
+            return Key;
+        }
     }
     return 0;
-}
-
-// Action events carry their own slot enum, distinct from the one ActionLoad/ActionBind take,
-// so a press has to be mapped back by hand. 0 = not one of our launch slots. In practice the
-// engine reports Slot_A for every action event, so this rarely resolves anything.
-Integer LaunchKeyFromEvent(CSmModeEvent::EActionSlot _EventSlot) {
-    switch (_EventSlot) {
-        case CSmModeEvent::EActionSlot::Slot_E: return 1;
-        case CSmModeEvent::EActionSlot::Slot_F: return 2;
-        case CSmModeEvent::EActionSlot::Slot_G: return 3;
-        case CSmModeEvent::EActionSlot::Slot_H: return 4;
-    }
-    return 0;
-}
-
-// Same slots again in the action manager's enum, for reading a slot's live state
-CActionManager::EActionSlot LaunchStateSlot(Integer _Key) {
-    switch (_Key) {
-        case 2: return CActionManager::EActionSlot::Slot_F;
-        case 3: return CActionManager::EActionSlot::Slot_G;
-        case 4: return CActionManager::EActionSlot::Slot_H;
-    }
-    return CActionManager::EActionSlot::Slot_E;
 }
 
 // Editor compass (N..NW clockwise) -> action compass index (45 deg steps, +Z toward +X)
@@ -1237,20 +1181,6 @@ Void LoadLaunchConfig(CSmPlayer _Player) {
     LaunchGround = [Meta_Launch1_Ground, Meta_Launch2_Ground, Meta_Launch3_Ground, Meta_Launch4_Ground];
 }
 
-// The single granted key, or 0 when none or several are granted. Only used to rescue a press
-// echo that arrived without a usable slot.
-Integer SoleGrantedLaunchKey(CSmPlayer _Player) {
-    declare Boolean[] LaunchOn for _Player = [];
-    declare Found = 0;
-    for (Key, 1, Constants::C_LaunchKeyCount) {
-        if (LaunchOn.count >= Key && LaunchOn[Key - 1]) {
-            if (Found > 0) return 0;
-            Found = Key;
-        }
-    }
-    return Found;
-}
-
 // Bound key = granted ability. Unbinding is what revokes it at the next checkpoint.
 //
 // A slot is only touched when its granted state actually changes: re-creating an instance is
@@ -1271,7 +1201,13 @@ Void ApplyLaunchBinds(CSmPlayer _Player) {
         }
         LaunchBound[Key - 1] = Granted;
         if (Granted) {
-            ActionLoad(_Player, LaunchSlot(Key), G_TrampolineActionId);
+            // The key's own model, not the shared one: its name is what identifies the key when
+            // the press echo arrives (LaunchKeyFromActionId).
+            declare ModelId = G_TrampolineActionId;
+            if (G_LaunchActionIds.count >= Key && G_LaunchActionIds[Key - 1] != NullId) {
+                ModelId = G_LaunchActionIds[Key - 1];
+            }
+            ActionLoad(_Player, LaunchSlot(Key), ModelId);
             ActionBind(_Player, LaunchSlot(Key), LaunchInput(Key));
             // Disarmed, so a fresh instance can't fire on whatever the slot held before
             ActionSetVariant(_Player, LaunchSlot(Key), 0);
@@ -1288,10 +1224,8 @@ Void ApplyLaunchBinds(CSmPlayer _Player) {
 Void LoadLaunchActions(CSmPlayer _Player) {
     declare Boolean[] LaunchBound for _Player = [];
     declare Integer[] LaunchArmedSlots for _Player = [];
-    declare Integer[] LaunchCooldownStamp for _Player = [];
     LaunchBound = [False, False, False, False];
     LaunchArmedSlots = [];
-    LaunchCooldownStamp = [-1, -1, -1, -1];
     LoadTrampolineAction(_Player);
 }
 
@@ -1334,10 +1268,14 @@ Void DisarmLaunch(CSmPlayer _Player) {
 // A granted key was pressed: check the section's gates, then arm that key's slot exactly the
 // way a pad touch arms Slot_D.
 Void TryLaunchOnKey(CSmPlayer _Player, Integer _Key) {
-    if (_Player.SpawnStatus != CSmPlayer::ESpawnStatus::Spawned) { return; }
+    if (_Player.SpawnStatus != CSmPlayer::ESpawnStatus::Spawned) {
+        return;
+    }
 
     declare Boolean[] LaunchOn for _Player = [];
-    if (LaunchOn.count < _Key || !LaunchOn[_Key - 1]) { return; }
+    if (LaunchOn.count < _Key || !LaunchOn[_Key - 1]) {
+        return;
+    }
 
     declare Integer[] LaunchUp for _Player = [];
     declare Integer[] LaunchDown for _Player = [];
@@ -1349,15 +1287,21 @@ Void TryLaunchOnKey(CSmPlayer _Player, Integer _Key) {
     declare Integer[] LaunchReadyAt for _Player = [];
     declare Index = _Key - 1;
 
-    if (LaunchGround[Index] && !_Player.IsTouchingGround) { return; }
-    if (Now < LaunchReadyAt[Index]) { return; }
+    if (LaunchGround[Index] && !_Player.IsTouchingGround) {
+        return;
+    }
+    if (Now < LaunchReadyAt[Index]) {
+        return;
+    }
 
     // Policy: optionally suppress the down blast when an up blast fires too
     declare LaunchDownStrength = LaunchDown[Index];
     if (!Constants::C_TrampolineAllowBothVertical && LaunchUp[Index] > 0) {
         LaunchDownStrength = 0;
     }
-    if (LaunchUp[Index] <= 0 && LaunchDownStrength <= 0 && LaunchSide[Index] <= 0) { return; }
+    if (LaunchUp[Index] <= 0 && LaunchDownStrength <= 0 && LaunchSide[Index] <= 0) {
+        return;
+    }
 
     declare ActionCompass = LaunchActionCompass(LaunchCompass[Index]);
     if (LaunchAim[Index]) {

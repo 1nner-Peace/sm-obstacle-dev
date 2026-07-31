@@ -98,6 +98,18 @@
 // A checkpoint (or the start spawn) grants and configures them for its section; the mode binds
 // one action slot per granted key and arms it with a trampoline variant when the key is pressed.
 #Const C_LaunchKeyCount 4					// keys 1..4 = EActionInput::Activable1..4 = action Slot_E..Slot_H
+// One action model per key — byte-identical copies of Trampoline.Action.Gbx. This is what makes
+// several keys work at once: a bound action's press echo carries no slot and no key (every
+// identity the event does carry is Slot_A), but it does carry the *model* name in Event.ActionId,
+// so giving each key its own copy of the file turns the echo into an exact key id. Rebuild them
+// with `cp Trampoline.Action.Gbx TrampolineKeyN.Action.Gbx` whenever the action Gbx changes; the
+// copies need no separate authoring, only distinct names. Index 0 = key 1.
+#Const C_LaunchActionModels [
+	"TrampolineKey1.Action.Gbx",
+	"TrampolineKey2.Action.Gbx",
+	"TrampolineKey3.Action.Gbx",
+	"TrampolineKey4.Action.Gbx"
+]
 #Const C_LaunchCompassAim 8				// compass digit meaning "push along the owner's aim direction" (0..7 are the fixed compass)
 #Const C_LaunchAimSnap False				// True: the mode snaps aim to the nearest fixed compass step, so aim mode works with the
 											// pre-aim-support Trampoline.Action.Gbx. Set False once the Gbx understands C_LaunchCompassAim.
@@ -110,19 +122,15 @@
 #Const C_LaunchDefaultCooldown 500			// ms between two launches on the same key
 #Const C_LaunchDefaultGround False			// True: refuse to launch while airborne
 #Const C_LaunchCooldownMax 10000			// clamp ceiling for Meta_Launch*_Cooldown (ms)
-// How a key press reaches the mode. Exactly one source is live, so a press can never arm two
-// launches; the debug traces in Obstacle.Script.txt report all three regardless of this value.
-//   0 = the action reports its own activation (SendRulesEvent "press" -> OnActionCustomEvent).
-//       What Nadeo's key-bound shield action and Actions/Sneak.Script.txt do, and what the
-//       rebuilt Trampoline.Action.Gbx does. Needs a Gbx built from the current action script.
-//   1 = the engine's OnActionEvent for the bound slot (not delivered for custom actions in
-//       any Nadeo mode — kept because doc.h documents it).
-//   2 = poll each bound slot's cooldown stamp, which a successful activation moves (needs the
-//       action's own Cooldown > 0 — Actions/Trampoline.Script.txt sets C_BoundCooldown).
-#Const C_LaunchTriggerEcho 0
-#Const C_LaunchTriggerEvent 1
-#Const C_LaunchTriggerPoll 2
-#Const C_LaunchTriggerMode 0
+// How a key press reaches the mode: the action reports its own activation (SendRulesEvent
+// "press" -> OnActionCustomEvent), the way Nadeo's key-bound shield action and
+// Actions/Sneak.Script.txt do, and the mode reads the key off Event.ActionId. The two
+// alternatives were tried in-game and are dead ends, recorded here so they aren't rebuilt:
+//   - the engine's OnActionEvent does carry the key (EActionInput::Activable1..4) but is
+//     delivered ONLY for inputs with no action bound, so it never reports a usable ability;
+//   - polling each slot's cooldown stamp never moves: a Cooldown the action script sets is
+//     reported by Action_GetState but never actually starts (CooldownStartTime stays -1, and
+//     Action_GetRemainingCooldown stays 0).
 // Which action slot actually fires a key launch. A key launch is the very same launch a pad
 // fires, so routing it through the pad slot (Slot_D) costs nothing and keeps one firing
 // instance per player: the key slots (Slot_E..H) then only carry the bind — HUD icon and

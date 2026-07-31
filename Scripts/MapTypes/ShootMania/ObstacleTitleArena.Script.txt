@@ -331,7 +331,7 @@ Text MakeWindowTall(Text _Title, Text _Content, Boolean _WithTest)
 {
     declare TestButton = "";
     if (_WithTest) {
-        TestButton = LittleButton("-40 25", "", "Label_Test");
+        TestButton = LittleButton("-40 25", "", "Label_Test");
     }
     return """
 <frame pos="125 20" scale="0.75" z-index="-1">
@@ -340,14 +340,14 @@ Text MakeWindowTall(Text _Title, Text _Content, Boolean _WithTest)
         <label pos="41.5 41.5" size="7 7" valign="center" halign="center" scriptevents="1" scriptaction="Close"
                    text="❌" focusareacolor2="FF0000FF" textsize="2" focusareacolor1="0000" />
         {{{Select2("0 32.6", "Enable", "Disable", "Enabled_Selector")}}}
-        {{{LittleButton("-40 40.2", "", "Label_Copy")}}}
-        {{{LittleButton("-40 32.6", "", "Label_Paste")}}}
+        {{{LittleButton("-40 40.2", "", "Label_Copy")}}}
+        {{{LittleButton("-40 32.6", "", "Label_Paste")}}}
         {{{TestButton}}}
     </frame>
     <frame id="properties" pos="0 10">
         {{{_Content}}}
     </frame>
-    <quad pos="-45 45" size="90 128" bgcolor="000000AA" scriptevents="1" id="Window_Background"/>
+    <quad pos="-45 45" size="90 134" bgcolor="000000AA" scriptevents="1" id="Window_Background"/>
 </frame>
     """;
 }
@@ -365,7 +365,7 @@ Text MakeWindowWithBack(Text _Title, Text _Content)
     <frame id="properties" pos="0 10">
         {{{_Content}}}
     </frame>
-    <quad pos="-45 45" size="90 115" bgcolor="000000AA" scriptevents="1" id="Window_Background"/>
+    <quad pos="-45 45" size="90 110" bgcolor="000000AA" scriptevents="1" id="Window_Background"/>
 </frame>
     """;
 }
@@ -751,27 +751,49 @@ Void CopyLaunchMeta(CAnchorData _From, CAnchorData _To)
 }
 
 
-// The four key buttons on the checkpoint/spawn dialogs, granted keys tinted green. Baked at
-// open time: the only way to change a key is the sub-window, which reopens this dialog.
-Text LaunchKeyButtons(CAnchorData _Anchor, Text _Position)
+// The four launch-ability keys on the checkpoint/spawn dialogs, laid out like the weapon
+// picker: one shared bar with the key numbers as the options, and every granted key sitting on
+// the same blue box the weapon picker uses to mark its selection (several may be lit at once).
+// Baked at open time: the only way to change a key is the sub-window, which reopens this dialog.
+Text LaunchKeyPicker(CAnchorData _Anchor, Text _Position)
 {
-    declare Buttons = "";
-    for (Key, 1, Constants::C_LaunchKeyCount) {
+    // Half the width of a Select* bar — single digits need far less room than weapon names.
+    declare Total = 40;
+    declare Count = Constants::C_LaunchKeyCount;
+    declare Width = Total / Count;
+    declare TextTotal = ""^Total;
+    declare TextBar = ""^(Total + 1);
+
+    declare Labels = "";
+    declare Highlights = "";
+    for (Key, 1, Count) {
+        declare CenterX = -Total / 2 + Width / 2 + (Key - 1) * Width;
+        declare TextKey = ""^Key;
+        declare TextCenterX = ""^CenterX;
+        declare TextLeftX = ""^(CenterX - Width / 2);
+        declare TextWidth = ""^Width;
+
         declare Values = LaunchMetaRead(_Anchor, Key);
-        declare Label = ""^Key;
         if (Values[C_LaunchFieldOn] == 1) {
-            Label = "$0f0"^Key;
+            Highlights ^= """<quad pos="{{{TextLeftX}}} 1" size="{{{TextWidth}}} 7" bgcolor="4777C1FF"/>""";
         }
-        Buttons ^= LittleButton(""^(14 + (Key - 1) * 7)^" 0", Label, "Launch_Key"^Key, "6 6");
+        Labels ^= """
+            <label id="Launch_Key{{{TextKey}}}" pos="{{{TextCenterX}}} -2" size="{{{TextWidth}}} 6"
+                text="{{{TextKey}}}" halign="center" valign="center" textsize="2" class="text" scriptevents="1"/>
+        """;
     }
 
-    return """
-        <frame pos="{{{_Position}}}">
-            <label pos="-9 0" size="42 5" text="Launch Abilities" textsize="2"
-                class="text" halign="center" valign="center2"/>
-            {{{Buttons}}}
+    declare Picker = """
+        <frame pos="0 -3.5">
+            <frame clip="True" clipposn="0 -2.5" clipsizen="{{{TextTotal}}} 5" halign="center">
+                {{{Labels}}}
+                {{{Highlights}}}
+            </frame>
+            <quad pos="0 0.5" size="{{{TextBar}}} 6.1" bgcolor="797979AA" halign="center"/>
         </frame>
     """;
+
+    return BigProperty(_Position, "Action Keys", Picker);
 }
 
 
@@ -1373,7 +1395,7 @@ Void EditCheckpoint(CAnchorData _Checkpoint)
             {{{Property("7.5 -7.5", "Empty", Checkbox("10 0", "Checkbox_Empty_Stamina"))}}}
         </frame>
 
-        {{{LaunchKeyButtons(_Checkpoint, "0 -83")}}}
+        {{{LaunchKeyPicker(_Checkpoint, "0 -83")}}}
     """;
 
     SetWindow(MakeWindowTall("Edit Checkpoint", Properties, True));
@@ -1653,7 +1675,7 @@ Void EditSpawn(CAnchorData _Spawn)
             {{{Property("12 5.5", "Amount (10-300)", Entry("0 -5.5", "Entry_Stamina_Amount"))}}}
         </frame>
 
-        {{{LaunchKeyButtons(_Spawn, "0 -83")}}}
+        {{{LaunchKeyPicker(_Spawn, "0 -83")}}}
     """;
 
     SetWindow(MakeWindowTall("Edit Spawn", Properties, False));
@@ -1846,9 +1868,6 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
     declare Integer LaunchCooldown for ManialinkPage = 0;
     declare Boolean LaunchGround for ManialinkPage = False;
 
-    // Baked into the manialink below: the key selector never moves while the window is open
-    declare KeySelectorX = -40. + ML::ToReal(_Key - 1) * 20.;
-
     declare Values = LaunchMetaRead(_Anchor, _Key);
     LaunchOn = Values[C_LaunchFieldOn] == 1;
     LaunchUp = Values[C_LaunchFieldUp];
@@ -1862,22 +1881,21 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
     /// --- Manialink
     declare Properties = """
         <frame id="Basic" pos="0 25">
-            {{{BigProperty("0 -2.5", "Key", Select4("0 -6.5", "Key1", "Key2", "Key3", "Key4", "Launch_Key_Selector"))}}}
-            <label pos="-3 -14" size="52 5" text="Grant on this key" textsize="2" class="text" halign="center" valign="center2"/>
-            {{{Checkbox("21 -14", "Checkbox_LaunchOn")}}}
-            {{{BigProperty("0 -21", "Strength Up", PlusMinus("7 -4.75", "+", "UpPlus") ^ PlusMinus("7 -7.25", "-", "UpMinus") ^ Entry("-1 -6", "Entry_LaunchUp"))}}}
-            {{{BigProperty("0 -34", "Strength Down", PlusMinus("7 -4.75", "+", "DownPlus") ^ PlusMinus("7 -7.25", "-", "DownMinus") ^ Entry("-1 -6", "Entry_LaunchDown"))}}}
-            {{{BigProperty("0 -47", "Strength Side", PlusMinus("7 -4.75", "+", "SidePlus") ^ PlusMinus("7 -7.25", "-", "SideMinus") ^ Entry("-1 -6", "Entry_LaunchSide"))}}}
-            {{{BigProperty("0 -60", "Side Direction", Select2("0 -6.5", "Aim", "Fixed", "Launch_Dir_Selector"))}}}
-            {{{Select8("0 -73", "N", "NE", "E", "SE", "S", "SW", "W", "NW", "Launch_Compass_Selector")}}}
-            {{{BigProperty("0 -80", "Cooldown", Entry("0 -6.5", "Entry_LaunchCooldown"))}}}
-            <label pos="13 -86.5" size="10 4" text="ms" textsize="1" class="text" halign="left" valign="center2"/>
-            <label pos="-3 -94" size="52 5" text="Only when touching ground" textsize="2" class="text" halign="center" valign="center2"/>
-            {{{Checkbox("21 -94", "Checkbox_LaunchGround")}}}
+            {{{Select2("0 -2.5", "Enable", "Disable", "LaunchOn_Selector")}}}
+            {{{BigProperty("0 -13", "Strength", "")}}}
+            {{{Property("0 -20", "Upward", PlusMinus("7 -4.75", "+", "UpPlus") ^ PlusMinus("7 -7.25", "-", "UpMinus") ^ Entry("-1 -6", "Entry_LaunchUp"))}}}
+            {{{Property("0 -32", "Downward", PlusMinus("7 -4.75", "+", "DownPlus") ^ PlusMinus("7 -7.25", "-", "DownMinus") ^ Entry("-1 -6", "Entry_LaunchDown"))}}}
+            {{{Property("0 -44", "Horizontal", PlusMinus("7 -4.75", "+", "SidePlus") ^ PlusMinus("7 -7.25", "-", "SideMinus") ^ Entry("-1 -6", "Entry_LaunchSide"))}}}
+            {{{BigProperty("0 -58", "Direction", Select2("0 -3.5", "Aim", "Fixed", "Launch_Dir_Selector"))}}}
+            {{{Select8("0 -68", "N", "NE", "E", "SE", "S", "SW", "W", "NW", "Launch_Compass_Selector")}}}
+            {{{BigProperty("0 -75", "Cooldown", Entry("0 -6.5", "Entry_LaunchCooldown"))}}}
+            <label pos="13 -81.5" size="10 4" text="ms" textsize="1" class="text" halign="left" valign="center2"/>
+            <label pos="-3 -89" size="52 5" text="Only when touching ground" textsize="2" class="text" halign="center" valign="center2"/>
+            {{{Checkbox("21 -89", "Checkbox_LaunchGround")}}}
         </frame>
     """;
 
-    SetWindow(MakeWindowWithBack("Launch on Key "^_Key, Properties));
+    SetWindow(MakeWindowWithBack("Action Key "^_Key, Properties));
 
     ManialinkText = """
     <manialink version="3" name="Obstacle:EditLaunchAbility">
@@ -1924,12 +1942,12 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
         declare Entry_LaunchCooldown <=> (Page.GetFirstChild("Entry_LaunchCooldown") as CMlEntry);
         Entry_LaunchCooldown.SetText(TL::ToText(LaunchCooldown), False);
 
-        declare Label_LaunchOn <=> (Page.GetFirstChild("Checkbox_LaunchOn") as CMlLabel);
-        if (LaunchOn && Label_LaunchOn.Value != "✖") {
-            Label_LaunchOn.SetText("✖");
-        }
-        if (!LaunchOn && Label_LaunchOn.Value != "") {
-            Label_LaunchOn.SetText("");
+        // Same Enable / Disable pair the checkpoint window uses for its own Enabled flag
+        declare Quad_LaunchOn_Selector <=> (Page.GetFirstChild("LaunchOn_Selector") as CMlQuad);
+        if (LaunchOn) {
+            Quad_LaunchOn_Selector.RelativePosition_V3.X = -20.;
+        } else {
+            Quad_LaunchOn_Selector.RelativePosition_V3.X = 0.;
         }
 
         declare Label_LaunchGround <=> (Page.GetFirstChild("Checkbox_LaunchGround") as CMlLabel);
@@ -1939,11 +1957,6 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
         if (!LaunchGround && Label_LaunchGround.Value != "") {
             Label_LaunchGround.SetText("");
         }
-
-        // Key selector sits on the key this window edits; switching sends us back through
-        // the plugin so the new key's settings are read from the anchor.
-        declare Quad_Key_Selector <=> (Page.GetFirstChild("Launch_Key_Selector") as CMlQuad);
-        Quad_Key_Selector.RelativePosition_V3.X = {{{TL::ToText(KeySelectorX)}}};
 
         declare Quad_Dir_Selector <=> (Page.GetFirstChild("Launch_Dir_Selector") as CMlQuad);
         declare Quad_Compass_Selector <=> (Page.GetFirstChild("Launch_Compass_Selector") as CMlQuad);
@@ -1983,9 +1996,8 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
             foreach (Event in PendingEvents) {
                 switch (Event.Type){
                     case CMlScriptEvent::Type::MouseClick: {
-                        // Leaving this window (back, or another key) must not trigger one more
-                        // save from this page: the plugin flushes the page itself, and by then
-                        // it is pointing at the other key.
+                        // Going back must not trigger one more save from this page: the plugin
+                        // flushes the page itself, and by then it no longer points at this key.
                         declare Leaving = False;
                         switch (Event.ControlId) {
                             case "Window_Background":
@@ -1994,24 +2006,10 @@ Void EditLaunchAbility(CAnchorData _Anchor, Integer _Key)
                                 SendCustomEvent("Event_Launch_Back", Text[]);
                                 Leaving = True;
                             }
-                            case "Key1": {
-                                SendCustomEvent("Event_Edit_Launch", ["1"]);
-                                Leaving = True;
-                            }
-                            case "Key2": {
-                                SendCustomEvent("Event_Edit_Launch", ["2"]);
-                                Leaving = True;
-                            }
-                            case "Key3": {
-                                SendCustomEvent("Event_Edit_Launch", ["3"]);
-                                Leaving = True;
-                            }
-                            case "Key4": {
-                                SendCustomEvent("Event_Edit_Launch", ["4"]);
-                                Leaving = True;
-                            }
-                            case "Checkbox_LaunchOn":
-                                LaunchOn = !LaunchOn;
+                            case "Enable":
+                                LaunchOn = True;
+                            case "Disable":
+                                LaunchOn = False;
                             case "Checkbox_LaunchGround":
                                 LaunchGround = !LaunchGround;
                             case "UpPlus":
